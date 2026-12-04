@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: medimate-ai
+    env: node
+    plan: free
+    buildCommand: npm install && cd server && npm install && npm run build && cd ../client && npm install && npm run build
+    startCommand: cd server && node dist/server/src/index.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_EXPIRY
+        value: 1h
+      - key: JWT_REFRESH_EXPIRY
+        value: 7d
+      - key: DATABASE_PATH
+        value: ./data/medimate.db
+      - key: UPLOAD_DIR
+        value: ./uploads
+      - key: AI_MODEL
+        value: gemini-2.5-flash-lite
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false

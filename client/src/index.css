@@ -1,0 +1,143 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: #F4F9FD;
+    background-image: 
+      linear-gradient(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.88)),
+      url('/medical-bg.jpg');
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+    color: #26364A;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    min-height: 100dvh;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(38, 166, 154, 0.25);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(25, 118, 210, 0.45);
+  }
+
+  /* Accessible focus styles */
+  *:focus-visible {
+    outline: 2px solid #26A69A;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Medical Theme Background Patterns */
+  .bg-medical-pattern {
+    background-color: transparent;
+  }
+
+  .bg-medical-crosses {
+    background-color: transparent;
+  }
+
+  .gradient-brand {
+    background: linear-gradient(135deg, #1A2533 0%, #1565C0 50%, #0D47A1 100%);
+  }
+
+  .gradient-medical {
+    background: linear-gradient(135deg, #1976D2 0%, #1565C0 100%);
+  }
+
+  .gradient-teal {
+    background: linear-gradient(135deg, #26A69A 0%, #00897B 100%);
+  }
+
+  .gradient-card {
+    background: linear-gradient(135deg, #FFFFFF 0%, #F4F9FD 100%);
+  }
+
+  .card-base {
+    background-color: #FFFFFF;
+    border-radius: 1.5rem;
+    border: 1px solid rgba(215, 235, 251, 0.7);
+    box-shadow: 0 4px 20px -2px rgba(25, 118, 210, 0.05), 0 2px 6px -1px rgba(0, 0, 0, 0.03);
+    padding: 1.5rem;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .card-base:hover {
+    box-shadow: 0 10px 25px -4px rgba(25, 118, 210, 0.09), 0 4px 10px -2px rgba(0, 0, 0, 0.04);
+  }
+
+  .nav-link {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    border-radius: 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    transition: all 0.2s ease;
+    color: #26364A;
+  }
+
+  .nav-link-active {
+    background: linear-gradient(90deg, #E0F2F1 0%, #EDF6FD 100%);
+    color: #0D47A1;
+    border-left: 3px solid #26A69A;
+    box-shadow: 0 2px 8px rgba(38, 166, 154, 0.12);
+  }
+
+  .input-base {
+    width: 100%;
+    padding: 0.75rem 1rem;
+    border-radius: 0.875rem;
+    border: 1px solid #D5E9F8;
+    background-color: #FFFFFF;
+    color: #26364A;
+    transition: all 0.2s ease;
+  }
+
+  .input-base:focus {
+    border-color: #1976D2;
+    box-shadow: 0 0 0 3px rgba(25, 118, 210, 0.15);
+    outline: none;
+  }
+
+  .hover-lift {
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  .hover-lift:hover {
+    transform: translateY(-2px);
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}

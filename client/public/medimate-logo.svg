@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1a2744"/>
+      <stop offset="100%" stop-color="#0d5f9d"/>
+    </linearGradient>
+    <linearGradient id="heart" x1="30" y1="30" x2="90" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00bbbb"/>
+      <stop offset="100%" stop-color="#26c6c6"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="24" fill="url(#bg)"/>
+  <!-- Heart shape -->
+  <path d="M60 90 C45 78 28 66 28 52 C28 42 36 34 46 34 C52 34 57 37 60 42 C63 37 68 34 74 34 C84 34 92 42 92 52 C92 66 75 78 60 90Z" fill="url(#heart)" opacity="0.9"/>
+  <!-- Leaf accent -->
+  <path d="M62 48 C66 38 78 34 78 34 C78 34 74 46 68 52 C66 54 64 54 62 52 Z" fill="#ffffff" opacity="0.6"/>
+  <!-- Plus/cross medical symbol -->
+  <rect x="55" y="52" width="10" height="22" rx="2" fill="#ffffff" opacity="0.9"/>
+  <rect x="49" y="58" width="22" height="10" rx="2" fill="#ffffff" opacity="0.9"/>
+</svg>
+

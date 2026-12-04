@@ -1,0 +1,233 @@
+import { Router, Request, Response } from 'express';
+import path from 'path';
+import multer from 'multer';
+import { authenticateToken, authenticateOptional } from '../middleware/auth.js';
+import {
+  handleSakhiAgent,
+  explainReport,
+  getGeminiApiKey,
+  getGeminiModel,
+  SakhiReportContext,
+} from '../services/ai.js';
+import { transcribeAudioWithGemini } from '../services/speech.js';
+import { queryOne } from '../db/helpers.js';
+import { getUploadDir } from '../config/env.js';
+
+const router = Router();
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+// High-accuracy audio transcription verification endpoint
+router.post('/transcribe', authenticateOptional, audioUpload.single('audio'), async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      res.status(400).json({ success: false, error: 'Audio recording is required' });
+      return;
+    }
+
+    const lang = req.body?.language === 'kn' ? 'kn' : 'en';
+    const result = await transcribeAudioWithGemini(req.file.buffer, req.file.mimetype, lang);
+
+    res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    console.error('[Sakhi Transcribe Error]:', error);
+    res.status(500).json({ success: false, error: 'Audio transcription failed' });
+  }
+});
+
+function canAccessPatientRecord(requestUserId: string, requestRole: string, targetPatientId: string): boolean {
+  if (requestUserId === targetPatientId) return true;
+  if (requestRole === 'doctor') {
+    const appt = queryOne(
+      'SELECT id FROM appointments WHERE patient_id = ? AND doctor_id = ?',
+      [targetPatientId, requestUserId]
+    );
+    if (appt) return true;
+  }
+  const guardianRel = queryOne(
+    `SELECT id FROM guardian_relationships
+     WHERE patient_user_id = ? AND guardian_user_id = ? AND status = 'accepted'`,
+    [targetPatientId, requestUserId]
+  );
+  return Boolean(guardianRel);
+}
+
+// Chat with Sakhi AI (Accessible with or without active login session; authenticated unlocks report lookup)
+router.post('/chat', authenticateOptional, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { message, language, context } = req.body;
+    if (!message || typeof message !== 'string' || !message.trim()) {
+      res.status(400).json({ success: false, error: 'Message is required' });
+      return;
+    }
+
+    const user = req.user?.userId
+      ? queryOne('SELECT full_name FROM users WHERE id = ?', [req.user.userId])
+      : null;
+
+    // Resolve authoritative Medical Report context from database when reportId is passed
+    let reportContext: SakhiReportContext | undefined;
+    const requestedReportId = context?.report?.reportId || context?.reportId;
+    if (requestedReportId) {
+      if (!req.user?.userId) {
+        res.status(401).json({ success: false, error: 'Authentication required to inspect medical reports' });
+        return;
+      }
+      const report = queryOne('SELECT * FROM medical_reports WHERE id = ?', [requestedReportId]);
+      if (!report) {
+        res.status(404).json({ success: false, error: 'Selected medical report not found' });
+        return;
+      }
+      if (!canAccessPatientRecord(req.user.userId, req.user.activeRole, report.patient_id)) {
+        res.status(403).json({ success: false, error: 'Access denied to this medical report' });
+        return;
+      }
+
+      const linkedDoc = report.document_id
+        ? queryOne('SELECT * FROM documents WHERE id = ?', [report.document_id])
+        : null;
+      const uploadDir = getUploadDir();
+      const inlineFilePath = linkedDoc?.file_name ? path.resolve(uploadDir, linkedDoc.file_name) : undefined;
+
+      reportContext = {
+        reportId: report.id,
+        reportName: report.report_name,
+        category: report.category,
+        reportDate: report.report_date,
+        extractedText: report.extracted_text || linkedDoc?.extracted_text || '',
+        aiSummary: report.ai_summary || '',
+        findings: report.findings || '',
+        inlineFilePath,
+        inlineMimeType: linkedDoc?.mime_type,
+      };
+    } else if (context?.report) {
+      reportContext = context.report;
+    }
+
+    // Emergency keyword notice
+    const urgentKeywords = [
+      'chest pain',
+      'heart attack',
+      'cannot breathe',
+      'difficulty breathing',
+      'severe bleeding',
+      'stroke',
+      'unconscious',
+    ];
+    const hasEmergency = urgentKeywords.some(kw => message.toLowerCase().includes(kw));
+
+    let agentResult = await handleSakhiAgent(message, {
+      userId: req.user?.userId,
+      activeRole: req.user?.activeRole,
+      patientName: user?.full_name,
+      language: language || 'en',
+      page: context?.page,
+      history: Array.isArray(context?.history) ? context.history : undefined,
+      report: reportContext,
+      consultation: context?.consultation,
+      deviceContacts: Array.isArray(context?.deviceContacts) ? context.deviceContacts : undefined,
+      sessionMemory: context?.sessionMemory,
+    });
+
+    if (hasEmergency && !agentResult.reply.includes('112')) {
+      agentResult = {
+        ...agentResult,
+        reply:
+          `⚠️ **EMERGENCY NOTICE**: If you or someone with you is experiencing severe symptoms like chest pain, severe breathing difficulty, or unconsciousness, please call **112** (Emergency in India) or visit the nearest emergency room immediately!\n\n` +
+          agentResult.reply,
+      };
+    }
+
+    res.json({
+      success: true,
+      data: {
+        reply: agentResult.reply,
+        actions: agentResult.actions,
+        memoryPatch: agentResult.memoryPatch,
+        toolsUsed: agentResult.toolsUsed,
+        domainCategory: agentResult.domainCategory,
+        domainReason: agentResult.domainReason,
+        verifiedTranscript: message.trim(),
+      },
+    });
+  } catch (error) {
+    console.error('[Sakhi Chat Error]:', error);
+    res.status(500).json({ success: false, error: 'Sakhi assistant encountered an error' });
+  }
+});
+
+// Explain report
+router.post('/explain-report/:reportId', authenticateToken, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const report = queryOne('SELECT * FROM medical_reports WHERE id = ?', [req.params.reportId]);
+    if (!report) {
+      res.status(404).json({ success: false, error: 'Report not found' });
+      return;
+    }
+
+    if (!canAccessPatientRecord(req.user!.userId, req.user!.activeRole, report.patient_id)) {
+      res.status(403).json({ success: false, error: 'Access denied to this medical report' });
+      return;
+    }
+
+    const linkedDoc = report.document_id
+      ? queryOne('SELECT * FROM documents WHERE id = ?', [report.document_id])
+      : null;
+    const uploadDir = getUploadDir();
+    const filePath = linkedDoc?.file_name ? path.resolve(uploadDir, linkedDoc.file_name) : undefined;
+
+    const textToExplain = report.extracted_text || linkedDoc?.extracted_text || '';
+    const explanation = await explainReport(textToExplain, report.report_name, {
+      filePath,
+      mimeType: linkedDoc?.mime_type,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        explanation,
+        reportName: report.report_name,
+        extractedText: textToExplain,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: 'Failed to explain report' });
+  }
+});
+
+// Get Sakhi AI Service Status
+router.get('/status', (_req: Request, res: Response): void => {
+  const hasGeminiKey = Boolean(getGeminiApiKey());
+  const model = getGeminiModel();
+  res.json({
+    success: true,
+    data: {
+      agentName: 'MediMate Sakhi AI',
+      activeEngine: hasGeminiKey ? `Gemini Cloud Active (${model})` : 'MediMate Clinical AI Agent (Native Active)',
+      version: '2.6.0',
+      model: hasGeminiKey ? model : 'clinical-native-v2',
+      voiceIdentity: 'Natural Female Companion (English & Kannada)',
+      wakeWordPhrase: 'Hey Sakhi',
+      capabilities: [
+        'Warm & Empathetic Female Companion Persona',
+        'Multi-Turn Context Continuity',
+        'Natural Female Speech Synthesis (TTS) & Speed Controls',
+        'In-App & Android Foreground Wake-Word ("Hey Sakhi")',
+        'Multilingual Clinical Guidance (English & Kannada)',
+        'Symptom & Vitals Assessment (Hypertension, Diabetes, Fevers)',
+        'Emergency 112 Red Flag Interception',
+        'PDF & Image OCR + Laboratory Report Explanation',
+        'Consultation Triage & Specialist Guidance',
+        'Medication Adherence & Scheduling Support',
+      ],
+      hasCustomKey: hasGeminiKey,
+    },
+  });
+});
+
+export default router;

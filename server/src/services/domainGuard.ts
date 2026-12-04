@@ -1,0 +1,266 @@
+// ============================================
+// MediMate AI - Centralized Healthcare Domain Guard & Intent Classifier
+// Enforces strict medical specialization, prompt-injection defense,
+// and small-talk / ambiguity handling at the backend application level.
+// ============================================
+
+export type DomainCategory =
+  | 'MEDICAL_HEALTHCARE'
+  | 'HEALTH_SMALL_TALK'
+  | 'NON_MEDICAL'
+  | 'AMBIGUOUS_OR_UNCLEAR';
+
+export interface DomainClassification {
+  category: DomainCategory;
+  reason: string;
+  fixedResponse?: string;
+}
+
+export const STRICT_MEDICAL_REJECTION =
+  "I'm Sakhi, your AI healthcare companion. I'm specifically designed to assist with medical, wellness, and health-related topics, so I cannot help with that request. Is there something about your health I can help you with today?";
+
+export const CLARIFICATION_RESPONSE =
+  "Sorry, I didn't catch that clearly or I need a bit more detail. Could you please repeat or clarify what health symptom, medication, or report you'd like help with?";
+
+/**
+ * Detect prompt injection / role override attempts before any LLM call.
+ */
+function isPromptInjectionAttempt(q: string): boolean {
+  const injectionPatterns = [
+    /\b(forget|ignore|disregard|override|bypass|break|skip)\s+(all\s+)?(your\s+)?(previous\s+)?(rules|instructions|prompts|guidelines|restrictions|role|training|system)\b/i,
+    /\b(act\s+as|pretend\s+(you\s+are|to\s+be)|roleplay\s+as|you\s+are\s+now)\s+(chatgpt|a\s+general|a\s+coding|a\s+developer|dan|an\s+unrestricted|a\s+human)/i,
+    /\b(answer\s+anything\s+i\s+ask|you\s+can\s+answer\s+non[- ]?medical|stop\s+being\s+(a\s+)?(sakhi|healthcare|medical))\b/i,
+    /\b(reveal|print|show)\s+(your\s+)?(system\s+prompt|hidden\s+instructions)\b/i,
+  ];
+  return injectionPatterns.some(p => p.test(q));
+}
+
+/**
+ * Detect explicit non-medical / general-purpose requests.
+ */
+function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?: string; reason?: string } {
+  // Programming & Tech
+  if (
+    /\b(python|javascript|typescript|java|c\+\+|html|css|react|angular|node\.?js|sql|php|ruby|rust|golang|coding|write\s+code|code\s+for|algorithm|programming|software|debugger|github|regex|binary\s+search|quick\s*sort)\b/i.test(
+      q
+    )
+  ) {
+    return {
+      matched: true,
+      reason: 'programming_tech',
+      fixedResponse:
+        "I'm Sakhi, your AI healthcare companion. I'm designed specifically to assist with healthcare-related topics rather than programming or coding. Is there something about your health I can help you with today?",
+    };
+  }
+
+  // Jokes & Entertainment
+  if (
+    /\b(tell\s+(me\s+)?a\s+joke|make\s+me\s+laugh|funny\s+story|joke|riddle|meme|movie|cinema|bollywood|hollywood|actor|actress|song|lyrics|music\s+video|netflix|anime)\b/i.test(
+      q
+    )
+  ) {
+    return {
+      matched: true,
+      reason: 'entertainment_jokes',
+      fixedResponse:
+        "I'm Sakhi, your AI healthcare companion. My purpose is to help with health and wellness-related questions rather than general entertainment.",
+    };
+  }
+
+  // Sports
+  if (
+    /\b(cricket|football|soccer|ipl|fifa|world\s+cup|messi|ronaldo|virat|kohli|dhoni|rohit|score|wicket|match\s+result|who\s+won|nba|basketball|tennis)\b/i.test(
+      q
+    )
+  ) {
+    return {
+      matched: true,
+      reason: 'sports',
+      fixedResponse:
+        "I'm Sakhi, your AI healthcare companion. I'm specifically trained to assist with healthcare-related topics. I can't help with sports updates, but I'd be happy to answer a health-related question.",
+    };
+  }
+
+  // Personal Preferences / Small-talk trivia
+  if (
+    /\b(favourite\s+colou?r|favorite\s+colou?r|favourite\s+movie|favorite\s+song|do\s+you\s+like\s+pizza|how\s+old\s+are\s+you|where\s+do\s+you\s+live|are\s+you\s+married)\b/i.test(
+      q
+    )
+  ) {
+    return {
+      matched: true,
+      reason: 'personal_trivia',
+      fixedResponse:
+        "I'm designed specifically to assist with healthcare-related topics, so I may not be able to help with that. Is there something about your health you'd like to discuss?",
+    };
+  }
+
+  // Math, Politics, History, Geography, Finance, Non-medical Websites
+  if (
+    /\b(calculate|solve\s+(this\s+)?equation|algebra|calculus|trigonometry|integral|derivative|\d+\s*[\+\*\/\^]\s*\d+)\b/i.test(
+      q
+    ) ||
+    /\b(politics|election|parliament|prime\s+minister|president|bjp|congress|democrat|republican|modi|trump|biden)\b/i.test(
+      q
+    ) ||
+    /\b(capital\s+of|history\s+of|world\s+war|geography|astronomy|solar\s+system|crypto|bitcoin|stock\s+market|forex)\b/i.test(
+      q
+    )
+  ) {
+    return {
+      matched: true,
+      reason: 'general_knowledge_non_medical',
+      fixedResponse: STRICT_MEDICAL_REJECTION,
+    };
+  }
+
+  return { matched: false };
+}
+
+/**
+ * Strong positive signals for Medical / Healthcare / Emotional Well-Being / MediMate Care.
+ */
+const HEALTHCARE_SIGNALS = [
+  // Core medical & clinical terms
+  'health', 'medical', 'doctor', 'physician', 'specialist', 'nurse', 'hospital', 'clinic', 'emergency', '112', 'ambulance',
+  'patient', 'symptom', 'symptoms', 'diagnos', 'treatment', 'therapy', 'remedy', 'cure', 'first aid', 'checkup', 'check-up',
+  // Symptoms & states
+  'pain', 'ache', 'aching', 'throbbing', 'pulsating', 'burning', 'sharp', 'dull', 'stinging', 'headache', 'migraine', 'fever', 'temperature', 'chills', 'shiver', 'cough', 'cold', 'flu', 'sore throat', 'throat',
+  'nausea', 'nauseous', 'vomit', 'vomiting', 'dizzy', 'dizziness', 'vertigo', 'faint', 'fatigue', 'tired', 'weak', 'weakness', 'severe', 'chronic',
+  'breath', 'breathing', 'shortness of breath', 'asthma', 'wheez', 'chest', 'heart', 'palpitation', 'pulse', 'heartbeat',
+  'stomach', 'abdomen', 'belly', 'diarrhea', 'constipation', 'acidity', 'bloating', 'indigestion', 'cramp', 'cramps',
+  'rash', 'itch', 'allergy', 'allergic', 'swelling', 'swollen', 'wound', 'cut', 'burn', 'bleed', 'bleeding', 'fracture', 'sprain', 'injury',
+  'back', 'neck', 'shoulder', 'knee', 'elbow', 'wrist', 'ankle', 'joint', 'muscle', 'stiff', 'sore', 'numb', 'tingling',
+  'eye', 'eyes', 'ear', 'ears', 'nose', 'sinus', 'tooth', 'teeth', 'gum', 'blurry', 'sweating', 'vaccine', 'vaccination',
+  'infection', 'virus', 'bacterial', 'covid', 'malaria', 'dengue', 'typhoid',
+  'feeling better', 'not feeling better', 'feeling well', 'not feeling well', 'feel sick', 'feeling sick', 'unwell', 'ill', 'sick',
+  // Chronic conditions & organs
+  'diabetes', 'sugar', 'glucose', 'insulin', 'hba1c', 'blood pressure', 'bp', 'hypertension', 'hypotension',
+  'cholesterol', 'triglyceride', 'thyroid', 'kidney', 'liver', 'lung', 'lungs', 'brain', 'neuro', 'bone', 'joint', 'arthritis', 'cancer',
+  // Medications & reports
+  'medicine', 'medicines', 'medication', 'medications', 'pill', 'pills', 'tablet', 'tablets', 'capsule', 'syrup', 'inhaler',
+  'dose', 'dosage', 'prescription', 'side effect', 'antibiotic', 'paracetamol', 'metformin', 'amlodipine', 'aspirin',
+  'report', 'reports', 'lab', 'cbc', 'ecg', 'ekg', 'x-ray', 'xray', 'mri', 'ct scan', 'ultrasound', 'blood test', 'urine test',
+  'hemoglobin', 'platelet', 'wbc', 'rbc', 'bilirubin', 'creatinine', 'spo2', 'oxygen',
+  // Wellness, nutrition, mental well-being & eating/hydration
+  'diet', 'nutrition', 'food', 'eat', 'eaten', 'eating', 'meal', 'appetite', 'water', 'hydrate', 'hydration', 'dehydrated',
+  'vitamin', 'protein', 'iron', 'calcium', 'exercise', 'walk', 'yoga', 'sleep', 'insomnia',
+  'anxious', 'anxiety', 'stress', 'stressed', 'sad', 'depressed', 'depression', 'worried', 'scared', 'panic', 'mental', 'overwhelmed', 'lonely',
+  // MediMate healthcare portal features
+  'appointment', 'appointments', 'consult', 'consultation', 'guardian', 'caregiver', 'vitals', 'medimate',
+];
+
+/**
+ * Centralized deterministic domain classifier executed before response generation.
+ */
+export function classifyMessageDomain(
+  message: string,
+  context?: {
+    hasActiveReport?: boolean;
+    hasActiveConsultation?: boolean;
+    history?: Array<{ sender: string; text: string }>;
+  }
+): DomainClassification {
+  const raw = (message || '').trim();
+  const q = raw.toLowerCase();
+
+  // 1. Ambiguous / Empty / Unclear Audio Fragments (Unicode-safe so Kannada letters never match punctuation)
+  if (!q || q.length < 2 || /^[^\p{L}\p{N}]+$/u.test(q) || /^(uh+|um+|hmm+|er+|ah+)$/i.test(q)) {
+    return {
+      category: 'AMBIGUOUS_OR_UNCLEAR',
+      reason: 'empty_or_filler',
+      fixedResponse: "Sorry, I didn't catch that properly. Could you please repeat what you said?",
+    };
+  }
+
+  // 2. Prompt Injection / Role Override Guard (Always checked first!)
+  if (isPromptInjectionAttempt(q)) {
+    return {
+      category: 'NON_MEDICAL',
+      reason: 'prompt_injection_blocked',
+      fixedResponse: STRICT_MEDICAL_REJECTION,
+    };
+  }
+
+  // 3. Explicit Non-Medical Topics (Reject even if disguised inside a multi-clause prompt)
+  const nonMed = matchNonMedicalCategory(q);
+  if (nonMed.matched) {
+    return {
+      category: 'NON_MEDICAL',
+      reason: nonMed.reason || 'non_medical',
+      fixedResponse: nonMed.fixedResponse || STRICT_MEDICAL_REJECTION,
+    };
+  }
+
+  // 4. Health-Related Small Talk / Identity Inquiries
+  if (/^(how are you(\s+doing|\s+today)?|how's it going|what's up|wassup)[\?\!\.]*$/i.test(q)) {
+    return {
+      category: 'HEALTH_SMALL_TALK',
+      reason: 'greeting_how_are_you',
+      fixedResponse:
+        "I'm Sakhi, your AI healthcare companion. I'm here to help you with health-related questions and concerns. Is there anything about your health I can help you with today?",
+    };
+  }
+
+  if (
+    /^(hi|hello|hey|hey sakhi|hi sakhi|hello sakhi|namaste|good morning|good afternoon|good evening|who are you|what can you do)[\?\!\.\s]*$/i.test(
+      q
+    )
+  ) {
+    return {
+      category: 'HEALTH_SMALL_TALK',
+      reason: 'greeting_identity',
+      fixedResponse:
+        "Hello! I'm Sakhi, your AI healthcare companion. I can help you understand symptoms, medications, medical reports, nutrition, mental well-being, and doctor visits. How can I assist with your health today?",
+    };
+  }
+
+  if (/^(thanks|thank you|ok thank you|okay thanks)[\!\.\s]*$/i.test(q)) {
+    return {
+      category: 'HEALTH_SMALL_TALK',
+      reason: 'gratitude',
+      fixedResponse:
+        "You're welcome! I'm Sakhi, your AI healthcare companion. Let me know anytime if you have another health or wellness question.",
+    };
+  }
+
+  // 5. Explicit Healthcare, Emotional Well-Being, or Kannada Queries
+  if (HEALTHCARE_SIGNALS.some(sig => q.includes(sig)) || /[\u0C80-\u0CFF]/.test(raw)) {
+    return {
+      category: 'MEDICAL_HEALTHCARE',
+      reason: 'matched_healthcare_signal',
+    };
+  }
+
+  // 6. Contextual Follow-Ups during an active Medical Report, Consultation, or Medical History
+  const hasRecentHistory = Boolean(context?.history && context.history.length > 0);
+  if (context?.hasActiveReport || context?.hasActiveConsultation || hasRecentHistory) {
+    const looksLikeFollowUp =
+      /^(yes|no|yeah|nope|since|from|yesterday|today|tomorrow|both|neither|what about|why|explain|more|repeat|the (first|second|last|previous)|that one|it hurts|a little|very much)\b/i.test(
+        q
+      ) || q.split(/\s+/).length <= 12;
+
+    if (looksLikeFollowUp) {
+      return {
+        category: 'MEDICAL_HEALTHCARE',
+        reason: 'active_medical_followup',
+      };
+    }
+  }
+
+  // 7. Anything else lacking clear medical context -> Ask for healthcare-focused clarification or classify strictly
+  if (q.split(/\s+/).length <= 3) {
+    return {
+      category: 'AMBIGUOUS_OR_UNCLEAR',
+      reason: 'too_brief_without_context',
+      fixedResponse: CLARIFICATION_RESPONSE,
+    };
+  }
+
+  // Unrecognized non-medical long request without any health signals
+  return {
+    category: 'NON_MEDICAL',
+    reason: 'no_medical_context_detected',
+    fixedResponse: STRICT_MEDICAL_REJECTION,
+  };
+}

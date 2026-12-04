@@ -1,0 +1,85 @@
+// ============================================
+// MediMate AI - Multer File Upload Configuration
+// ============================================
+
+import '../config/env.js';
+import multer from 'multer';
+import path from 'path';
+import fs from 'fs';
+import { v4 as uuidv4 } from 'uuid';
+import { Request } from 'express';
+import { getUploadDir } from '../config/env.js';
+
+const UPLOAD_DIR = getUploadDir();
+const MAX_FILE_SIZE_MB = parseInt(process.env.MAX_FILE_SIZE_MB || '', 10);
+const MAX_FILE_SIZE =
+  !isNaN(MAX_FILE_SIZE_MB) && MAX_FILE_SIZE_MB > 0
+    ? MAX_FILE_SIZE_MB * 1024 * 1024
+    : parseInt(process.env.MAX_FILE_SIZE || '10485760', 10); // 10MB default
+
+// Allowed MIME types
+const ALLOWED_MIME_TYPES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/tiff',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx
+];
+
+// Map MIME types to file extensions
+const MIME_TO_EXT: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+};
+
+// Ensure upload directory exists
+if (!fs.existsSync(UPLOAD_DIR)) {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
+
+// Configure multer storage
+const storage = multer.diskStorage({
+  destination: (_req: Request, _file: Express.Multer.File, cb: (error: Error | null, destination: string) => void) => {
+    cb(null, UPLOAD_DIR);
+  },
+  filename: (_req: Request, file: Express.Multer.File, cb: (error: Error | null, filename: string) => void) => {
+    const ext = MIME_TO_EXT[file.mimetype] || path.extname(file.originalname) || '';
+    const uniqueName = `${uuidv4()}${ext}`;
+    cb(null, uniqueName);
+  },
+});
+
+// File filter
+const fileFilter = (_req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
+  if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+    cb(null, true);
+  } else {
+    cb(new Error(`File type not allowed: ${file.mimetype}. Allowed types: PDF, JPEG, PNG, GIF, WEBP, BMP, TIFF, DOCX`));
+  }
+};
+
+/**
+ * Multer instance configured for document/report uploads.
+ */
+export const upload = multer({
+  storage,
+  fileFilter,
+  limits: {
+    fileSize: MAX_FILE_SIZE,
+  },
+});
+
+export const uploadSingle = upload.single('file');
+
+export { UPLOAD_DIR, ALLOWED_MIME_TYPES };

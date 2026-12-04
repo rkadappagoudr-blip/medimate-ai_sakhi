@@ -1,0 +1,29 @@
+{
+  "name": "medimate-ai",
+  "version": "1.0.0",
+  "description": "MediMate AI - Your Health. Our Priority. An intelligent, accessible, AI-powered healthcare companion.",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "cd server && npx tsx watch src/index.ts",
+    "dev:client": "cd client && npx vite --host",
+    "build:client": "cd client && npx vite build",
+    "build:server": "cd server && npx tsc",
+    "build": "npm run build:client && npm run build:server",
+    "start": "cd server && node dist/server/src/index.js",
+    "db:init": "cd server && npx tsx src/db/migrate.ts",
+    "test": "cd server && npx vitest run",
+    "test:watch": "cd server && npx vitest",
+    "lint": "cd client && npx tsc --noEmit"
+  },
+  "keywords": [
+    "healthcare",
+    "medical",
+    "ai",
+    "accessibility"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "concurrently": "^10.0.6"
+  }
+}
