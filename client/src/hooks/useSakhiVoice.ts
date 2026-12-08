@@ -1,16 +1,20 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../services/api';
+import {
+  VoiceStateManager,
+  CanonicalVoiceState,
+  LegacySakhiVoiceState,
+  MicInitStatus,
+  WakeEngineStatus,
+  AiProcessingStatus,
+  PlaybackStatus,
+  VoiceDiagnosticSnapshot,
+  mapCanonicalToLegacyVoiceState,
+  matchWakeWordInResults,
+  redactTranscriptForLog,
+} from '../services/voiceStateManager';
 
-export type SakhiVoiceState =
-  | 'idle'
-  | 'wake_listening'
-  | 'wake_detected'
-  | 'query_listening'
-  | 'barge_in'
-  | 'processing'
-  | 'speaking'
-  | 'error';
-
+export type SakhiVoiceState = LegacySakhiVoiceState;
 export type SakhiInteractionMode = 'voice_text' | 'voice_only' | 'text_only';
 
 export type VoiceControlCommand =
@@ -81,7 +85,9 @@ function hasNegation(text: string): boolean {
 interface UseSakhiVoiceOptions {
   language?: 'en' | 'kn';
   isSpeaking?: boolean;
-  onWakeWordDetected?: () => void;
+  isPaused?: boolean;
+  isVoiceMuted?: boolean;
+  onWakeWordDetected?: (hasInlineQuery: boolean) => void;
   onQueryCaptured?: (query: string, audit?: TranscriptAuditInfo) => void;
   onTranscriptUnclear?: (clarificationPrompt: string) => void;
   onVoiceCommand?: (command: VoiceControlCommand) => void;
@@ -90,6 +96,8 @@ interface UseSakhiVoiceOptions {
 export function useSakhiVoice({
   language = 'en',
   isSpeaking = false,
+  isPaused = false,
+  isVoiceMuted = false,
   onWakeWordDetected,
   onQueryCaptured,
   onTranscriptUnclear,
@@ -98,10 +106,12 @@ export function useSakhiVoice({
   const [interactionMode, setInteractionMode] = useState<SakhiInteractionMode>(() => {
     return (localStorage.getItem('medimate_interaction_mode') as SakhiInteractionMode) || 'voice_text';
   });
+  const interactionModeRef = useRef<SakhiInteractionMode>(interactionMode);
 
   const [isContinuousMode, setIsContinuousMode] = useState<boolean>(() => {
     return localStorage.getItem('medimate_continuous_mode') === 'true';
   });
+  const isContinuousModeRef = useRef<boolean>(isContinuousMode);
 
   const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(() => {
     return localStorage.getItem('medimate_wakeword_enabled') !== 'false';
@@ -110,6 +120,9 @@ export function useSakhiVoice({
     localStorage.getItem('medimate_wakeword_enabled') !== 'false'
   );
 
+  // Centralized Voice State Machine
+  const managerRef = useRef<VoiceStateManager>(new VoiceStateManager());
+  const [canonicalState, setCanonicalState] = useState<CanonicalVoiceState>('IDLE');
   const [voiceState, setVoiceState] = useState<SakhiVoiceState>('idle');
   const [interimText, setInterimText] = useState<string>('');
   const [wakeHeardSnippet, setWakeHeardSnippet] = useState<string>('');
@@ -117,6 +130,14 @@ export function useSakhiVoice({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [permissionState, setPermissionState] = useState<'prompt' | 'granted' | 'denied' | 'unsupported'>('prompt');
   const [isSupported, setIsSupported] = useState<boolean>(false);
+
+  // Diagnostic state refs & snapshot
+  const [micInitStatus, setMicInitStatus] = useState<MicInitStatus>('uninitialized');
+  const [wakeEngineStatus, setWakeEngineStatus] = useState<WakeEngineStatus>('inactive');
+  const [aiProcessingStatus, setAiProcessingStatus] = useState<AiProcessingStatus>('idle');
+  const [rawTranscriptDiag, setRawTranscriptDiag] = useState<string>('');
+  const [processedTranscriptDiag, setProcessedTranscriptDiag] = useState<string>('');
+  const [diagnosticHistory, setDiagnosticHistory] = useState(managerRef.current.history);
 
   // Audio / Speech Recognition / MediaRecorder Refs
   const recognitionRef = useRef<any>(null);
@@ -128,18 +149,24 @@ export function useSakhiVoice({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
 
-  // Clean isolated recording session state refs (prevent stale overwrite)
+  // Isolated timers & session state refs
   const silenceTimerRef = useRef<any>(null);
-  const recordingSessionCounterRef = useRef<number>(0);
-  const activeSessionIdRef = useRef<number>(0);
+  const wakeRestartTimerRef = useRef<any>(null);
+  const queryHandoffTimerRef = useRef<any>(null);
+  const ttsTailTimerRef = useRef<any>(null);
+  const speakFallbackTimerRef = useRef<any>(null);
+
+  const isSpeakingRef = useRef<boolean>(isSpeaking);
+  const prevIsSpeakingRef = useRef<boolean>(isSpeaking);
   const currentTranscriptRef = useRef<string>('');
   const webSpeechConfidenceRef = useRef<number>(0);
   const hasAlternativesConflictRef = useRef<boolean>(false);
   const isSubmittedRef = useRef<boolean>(false);
   const lastSubmittedPhraseRef = useRef<string>('');
   const lastSubmittedAtRef = useRef<number>(0);
-  const activeModeRef = useRef<'wake' | 'query' | 'barge_in' | 'none'>('none');
-  const isManuallyStoppedRef = useRef<boolean>(false);
+  const permissionStateRef = useRef<'prompt' | 'granted' | 'denied' | 'unsupported'>('prompt');
+  const queryActiveRef = useRef<boolean>(false);
+  const needsGestureWakeRef = useRef<boolean>(false);
 
   const onWakeDetectedRef = useRef(onWakeWordDetected);
   const onQueryCapturedRef = useRef(onQueryCaptured);
@@ -154,20 +181,79 @@ export function useSakhiVoice({
   }, [onWakeWordDetected, onQueryCaptured, onTranscriptUnclear, onVoiceCommand]);
 
   useEffect(() => {
+    isSpeakingRef.current = isSpeaking;
+  }, [isSpeaking]);
+
+  useEffect(() => {
+    interactionModeRef.current = interactionMode;
+  }, [interactionMode]);
+
+  useEffect(() => {
+    isContinuousModeRef.current = isContinuousMode;
+  }, [isContinuousMode]);
+
+  const devLog = useCallback((event: string, meta?: Record<string, any>) => {
+    if (import.meta.env.DEV) {
+      console.debug(`[SakhiVoice] ${event}`, meta || '');
+    }
+  }, []);
+
+  const syncStateUI = useCallback((isWakeMoment = false) => {
+    const mgr = managerRef.current;
+    setCanonicalState(mgr.state);
+    setVoiceState(mapCanonicalToLegacyVoiceState(mgr.state, mgr.sessionMode, isWakeMoment));
+    setDiagnosticHistory(mgr.history);
+  }, []);
+
+  const clearAllTimers = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (wakeRestartTimerRef.current) {
+      clearTimeout(wakeRestartTimerRef.current);
+      wakeRestartTimerRef.current = null;
+    }
+    if (queryHandoffTimerRef.current) {
+      clearTimeout(queryHandoffTimerRef.current);
+      queryHandoffTimerRef.current = null;
+    }
+    if (ttsTailTimerRef.current) {
+      clearTimeout(ttsTailTimerRef.current);
+      ttsTailTimerRef.current = null;
+    }
+    if (speakFallbackTimerRef.current) {
+      clearTimeout(speakFallbackTimerRef.current);
+      speakFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     setIsSupported(Boolean(SpeechRec || (navigator.mediaDevices && typeof MediaRecorder !== 'undefined')));
 
     if (!window.isSecureContext && window.location.hostname !== 'localhost') {
       setErrorMessage('Microphone requires HTTPS or localhost. Please open using the secure HTTPS link.');
       setPermissionState('unsupported');
+      permissionStateRef.current = 'unsupported';
+      setMicInitStatus('failed');
     }
 
     if (navigator.permissions && navigator.permissions.query) {
       navigator.permissions
         .query({ name: 'microphone' as PermissionName })
         .then(res => {
-          setPermissionState(res.state as any);
-          res.onchange = () => setPermissionState(res.state as any);
+          const perm = res.state as 'prompt' | 'granted' | 'denied';
+          setPermissionState(perm);
+          permissionStateRef.current = perm;
+          if (perm === 'granted') setMicInitStatus('ready');
+          res.onchange = () => {
+            const nextPerm = res.state as 'prompt' | 'granted' | 'denied';
+            setPermissionState(nextPerm);
+            permissionStateRef.current = nextPerm;
+            if (nextPerm === 'granted') setMicInitStatus('ready');
+            else if (nextPerm === 'denied') setMicInitStatus('failed');
+          };
         })
         .catch(() => {});
     }
@@ -189,6 +275,9 @@ export function useSakhiVoice({
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.29);
+      setTimeout(() => {
+        if (ctx.state !== 'closed') ctx.close().catch(() => {});
+      }, 350);
     } catch {}
   }, []);
 
@@ -196,6 +285,8 @@ export function useSakhiVoice({
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setErrorMessage('Audio recording is not supported in this browser environment.');
       setPermissionState('unsupported');
+      permissionStateRef.current = 'unsupported';
+      setMicInitStatus('failed');
       return false;
     }
     try {
@@ -208,19 +299,30 @@ export function useSakhiVoice({
       });
       stream.getTracks().forEach(t => t.stop());
       setPermissionState('granted');
+      permissionStateRef.current = 'granted';
+      setMicInitStatus('ready');
+      needsGestureWakeRef.current = false;
       setErrorMessage(null);
       return true;
     } catch (err: any) {
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         setPermissionState('denied');
+        permissionStateRef.current = 'denied';
         setErrorMessage('Microphone blocked. Please tap the lock/tune icon in your browser address bar and allow Microphone.');
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        setErrorMessage('No microphone was detected on this device.');
       } else {
         setErrorMessage(`Microphone error: ${err.message || 'Cannot access audio input.'}`);
       }
-      setVoiceState('error');
+      setMicInitStatus('failed');
+      managerRef.current.transition('ERROR', 'mic_permission_denied', {
+        force: true,
+        error: err.message || 'Microphone denied',
+      });
+      syncStateUI();
       return false;
     }
-  }, []);
+  }, [syncStateUI]);
 
   const setupAudioMonitoring = useCallback(async (stream: MediaStream) => {
     try {
@@ -281,26 +383,40 @@ export function useSakhiVoice({
     cleanupAudioMonitoring();
   }, [cleanupAudioMonitoring]);
 
-  const stopRecognition = useCallback(() => {
-    activeModeRef.current = 'none';
+  const detachAndAbortRecognition = useCallback(() => {
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onstart = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.abort();
-      } catch {}
-      recognitionRef.current = null;
+    if (wakeRestartTimerRef.current) {
+      clearTimeout(wakeRestartTimerRef.current);
+      wakeRestartTimerRef.current = null;
     }
+    if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      try {
+        rec.onstart = null;
+        rec.onend = null;
+        rec.onerror = null;
+        rec.onresult = null;
+        rec.abort();
+      } catch {}
+    }
+  }, []);
 
-    stopHardwareStream();
-  }, [stopHardwareStream]);
+  const stopRecognition = useCallback(
+    (preserveTimers = false) => {
+      queryActiveRef.current = false;
+      if (!preserveTimers) {
+        clearAllTimers();
+      }
+      detachAndAbortRecognition();
+      managerRef.current.invalidateCurrentSession();
+      stopHardwareStream();
+    },
+    [clearAllTimers, detachAndAbortRecognition, stopHardwareStream]
+  );
 
   // Capture final MediaRecorder blob with brief tail delay so end of words are never clipped
   const finalizeAudioBlob = useCallback(async (): Promise<Blob | null> => {
@@ -313,33 +429,74 @@ export function useSakhiVoice({
     }
 
     return new Promise<Blob | null>(resolve => {
-      const prevOnStop = rec.onstop;
-      rec.onstop = ev => {
-        if (typeof prevOnStop === 'function') prevOnStop.call(rec, ev);
+      let resolved = false;
+      const finish = () => {
+        if (resolved) return;
+        resolved = true;
         const blob =
           audioChunksRef.current.length > 0
             ? new Blob(audioChunksRef.current, { type: recorderMimeRef.current })
             : null;
         resolve(blob);
       };
-      // Wait 80ms before stopping recorder to capture the tail syllable cleanly without adding lag
+      const prevOnStop = rec.onstop;
+      rec.onstop = ev => {
+        if (typeof prevOnStop === 'function') prevOnStop.call(rec, ev);
+        finish();
+      };
+      // Safety timeout so finalizeAudioBlob never stalls if MediaRecorder fails to emit onstop
+      setTimeout(finish, 450);
       setTimeout(() => {
         try {
           if (rec.state !== 'inactive') rec.stop();
-          else resolve(null);
+          else finish();
         } catch {
-          resolve(null);
+          finish();
         }
       }, 80);
     });
+  }, []);
+
+  // Forward declarations resolved via ref to break circular hook dependency cleanly
+  const startQueryListeningRef = useRef<() => Promise<boolean>>(async () => false);
+  const startWakeWordListeningRef = useRef<(force?: boolean) => Promise<boolean>>(async () => false);
+
+  const scheduleWakeWordRecovery = useCallback((delayMs = 450) => {
+    if (wakeRestartTimerRef.current) {
+      clearTimeout(wakeRestartTimerRef.current);
+      wakeRestartTimerRef.current = null;
+    }
+    if (
+      !wakeWordEnabledRef.current ||
+      interactionModeRef.current === 'text_only' ||
+      isSpeakingRef.current ||
+      queryActiveRef.current ||
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    wakeRestartTimerRef.current = setTimeout(() => {
+      wakeRestartTimerRef.current = null;
+      if (
+        wakeWordEnabledRef.current &&
+        interactionModeRef.current !== 'text_only' &&
+        !isSpeakingRef.current &&
+        !queryActiveRef.current &&
+        document.visibilityState === 'visible'
+      ) {
+        startWakeWordListeningRef.current(false);
+      }
+    }, delayMs);
   }, []);
 
   // Finalize and verify captured speech before passing to Sakhi chat
   const finalizeAndSubmit = useCallback(
     async (explicitText?: string) => {
       if (isSubmittedRef.current) return;
-      const sessionId = activeSessionIdRef.current;
+      const mgr = managerRef.current;
+      const sessionId = mgr.activeSessionId;
       isSubmittedRef.current = true;
+      queryActiveRef.current = false;
 
       if (silenceTimerRef.current) {
         clearTimeout(silenceTimerRef.current);
@@ -350,21 +507,12 @@ export function useSakhiVoice({
       const webConfidence = webSpeechConfidenceRef.current;
       const altConflict = hasAlternativesConflictRef.current;
 
-      setVoiceState('processing');
+      setRawTranscriptDiag(webTranscript);
+      mgr.transition('TRANSCRIBING', 'finalize_capture');
+      syncStateUI();
       setInterimText('');
 
-      // Stop SpeechRecognition first, capture full tail of MediaRecorder
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.onstart = null;
-          recognitionRef.current.onend = null;
-          recognitionRef.current.onerror = null;
-          recognitionRef.current.onresult = null;
-          recognitionRef.current.stop();
-        } catch {}
-        recognitionRef.current = null;
-      }
-      activeModeRef.current = 'none';
+      detachAndAbortRecognition();
 
       const hasHighConfWebTranscript =
         !explicitText &&
@@ -375,8 +523,7 @@ export function useSakhiVoice({
       const audioBlob = explicitText || hasHighConfWebTranscript ? null : await finalizeAudioBlob();
       stopHardwareStream();
 
-      // Guard against stale async completion if a newer recording started
-      if (sessionId !== activeSessionIdRef.current) {
+      if (!mgr.isSessionCurrent(sessionId)) {
         return;
       }
 
@@ -385,11 +532,11 @@ export function useSakhiVoice({
       let provider: 'gemini_audio' | 'web_speech_fallback' = 'web_speech_fallback';
       let unclearDetected = false;
 
-      // Primary Verification Layer: Run Gemini Audio STT only when Web Speech is empty, low-confidence, or conflicted
+      // Verification Layer: Gemini Audio STT when Web Speech is empty, low-confidence, or conflicted
       if (audioBlob && audioBlob.size > 2200) {
         try {
           const sttRes = await api.transcribeSakhiAudio(audioBlob, language);
-          if (sessionId !== activeSessionIdRef.current) return;
+          if (!mgr.isSessionCurrent(sessionId)) return;
 
           const stt = sttRes?.data;
           if (stt && stt.provider === 'gemini_audio') {
@@ -397,16 +544,17 @@ export function useSakhiVoice({
               unclearDetected = true;
             } else {
               const verifiedText = String(stt.transcript).trim();
-              // Check for polarity conflict ("not feeling better" vs "feeling better") against Web Speech
               if (
                 webTranscript &&
                 webTranscript.split(/\s+/).length >= 3 &&
                 hasNegation(verifiedText) !== hasNegation(webTranscript)
               ) {
-                setVoiceState('idle');
+                mgr.transition('IDLE', 'polarity_conflict_clarification', { force: true, sessionMode: 'none' });
+                syncStateUI();
                 onTranscriptUnclearRef.current?.(
                   `I want to make sure I heard your symptoms accurately. Did you say: "${verifiedText}"? Could you please confirm or repeat that?`
                 );
+                scheduleWakeWordRecovery(450);
                 return;
               }
               finalTranscript = verifiedText;
@@ -414,36 +562,41 @@ export function useSakhiVoice({
               provider = 'gemini_audio';
             }
           }
-        } catch {
-          // Network/offline: fall back safely to Web Speech checks below
+        } catch (err: any) {
+          devLog('transcribe_fallback_web_speech', { error: err?.message });
         }
       }
 
       if (unclearDetected && (!webTranscript || (webConfidence > 0 && webConfidence < 0.72))) {
-        setVoiceState('idle');
+        mgr.transition('IDLE', 'stt_unclear', { force: true, sessionMode: 'none' });
+        syncStateUI();
         onTranscriptUnclearRef.current?.(
           "Sorry, I didn't catch that properly. Could you please repeat what you said?"
         );
+        scheduleWakeWordRecovery(450);
         return;
       }
 
       if (!finalTranscript || finalTranscript.length < 2 || /^(uh+|um+|hmm+|ah+)$/i.test(finalTranscript)) {
-        setVoiceState('idle');
+        mgr.transition('IDLE', 'stt_empty', { force: true, sessionMode: 'none' });
+        syncStateUI();
         onTranscriptUnclearRef.current?.(
           "Sorry, I didn't catch that properly. Could you please repeat what you said?"
         );
+        scheduleWakeWordRecovery(450);
         return;
       }
 
-      // If relying purely on Web Speech fallback and confidence is low or alternatives flipped negation polarity
       if (
         provider === 'web_speech_fallback' &&
         ((webConfidence > 0 && webConfidence < 0.65) || altConflict)
       ) {
-        setVoiceState('idle');
+        mgr.transition('IDLE', 'stt_low_confidence', { force: true, sessionMode: 'none' });
+        syncStateUI();
         onTranscriptUnclearRef.current?.(
           `I wasn't completely sure I caught every word clearly. Did you say: "${finalTranscript}"? Please repeat or confirm.`
         );
+        scheduleWakeWordRecovery(450);
         return;
       }
 
@@ -451,11 +604,24 @@ export function useSakhiVoice({
       const now = Date.now();
       const normalized = finalTranscript.toLowerCase();
       if (normalized === lastSubmittedPhraseRef.current && now - lastSubmittedAtRef.current < 1800) {
-        setVoiceState('idle');
+        mgr.transition('IDLE', 'duplicate_suppressed', { force: true, sessionMode: 'none' });
+        syncStateUI();
+        scheduleWakeWordRecovery(400);
         return;
       }
       lastSubmittedPhraseRef.current = normalized;
       lastSubmittedAtRef.current = now;
+
+      setProcessedTranscriptDiag(finalTranscript);
+      setAiProcessingStatus('processing');
+      mgr.transition('PROCESSING', 'submitting_verified_transcript', { sessionMode: 'none' });
+      syncStateUI();
+
+      devLog('query_submitted', {
+        sessionId,
+        provider,
+        transcript: redactTranscriptForLog(finalTranscript),
+      });
 
       const auditInfo: TranscriptAuditInfo = {
         recordingId: sessionId,
@@ -469,15 +635,27 @@ export function useSakhiVoice({
 
       onQueryCapturedRef.current?.(finalTranscript, auditInfo);
     },
-    [finalizeAudioBlob, language, stopHardwareStream]
+    [
+      detachAndAbortRecognition,
+      devLog,
+      finalizeAudioBlob,
+      language,
+      scheduleWakeWordRecovery,
+      stopHardwareStream,
+      syncStateUI,
+    ]
   );
 
-  // 1. START QUERY LISTENING (Isolated clean session + MediaRecorder + Web Speech live preview)
+  // 1. START QUERY LISTENING (Centralized session ownership + MediaRecorder + Web Speech)
   const startQueryListening = useCallback(async (): Promise<boolean> => {
+    const mgr = managerRef.current;
     stopRecognition();
 
-    const sessionId = ++recordingSessionCounterRef.current;
-    activeSessionIdRef.current = sessionId;
+    const sessionId = mgr.allocateSession('query');
+    queryActiveRef.current = true;
+    mgr.transition('INITIALIZING', 'start_query_listening', { force: true, sessionMode: 'query' });
+    setWakeEngineStatus(wakeWordEnabledRef.current ? 'suspended' : 'inactive');
+    syncStateUI();
 
     setErrorMessage(null);
     setInterimText('');
@@ -486,16 +664,17 @@ export function useSakhiVoice({
     hasAlternativesConflictRef.current = false;
     audioChunksRef.current = [];
     isSubmittedRef.current = false;
-    isManuallyStoppedRef.current = false;
 
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec && typeof MediaRecorder === 'undefined') {
       setErrorMessage('Speech capture is not supported in this browser. Please type your message.');
-      setVoiceState('error');
+      queryActiveRef.current = false;
+      setMicInitStatus('failed');
+      mgr.transition('ERROR', 'speech_unsupported', { force: true, error: 'Unsupported browser' });
+      syncStateUI();
       return false;
     }
 
-    // Acquire clean hardware stream with echo & noise suppression
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -505,25 +684,31 @@ export function useSakhiVoice({
           autoGainControl: true,
         },
       });
-      if (sessionId !== activeSessionIdRef.current) {
+      if (!mgr.isSessionCurrent(sessionId)) {
         stream.getTracks().forEach(t => t.stop());
         return false;
       }
       mediaStreamRef.current = stream;
       setPermissionState('granted');
+      permissionStateRef.current = 'granted';
+      setMicInitStatus('ready');
+      needsGestureWakeRef.current = false;
       setupAudioMonitoring(stream);
     } catch (err: any) {
+      queryActiveRef.current = false;
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         setPermissionState('denied');
+        permissionStateRef.current = 'denied';
         setErrorMessage('Microphone blocked. Please allow microphone access in Chrome settings.');
       } else {
         setErrorMessage(`Microphone error: ${err.message || 'Cannot access audio input.'}`);
       }
-      setVoiceState('error');
+      setMicInitStatus('failed');
+      mgr.transition('ERROR', 'query_mic_error', { force: true, error: err.message || 'Mic error' });
+      syncStateUI();
       return false;
     }
 
-    // Start MediaRecorder for high-accuracy Gemini Audio verification
     if (typeof MediaRecorder !== 'undefined') {
       try {
         const mimeOptions = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
@@ -531,27 +716,26 @@ export function useSakhiVoice({
         const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
         recorderMimeRef.current = recorder.mimeType || chosenMime || 'audio/webm';
         recorder.ondataavailable = ev => {
-          if (ev.data && ev.data.size > 0 && sessionId === activeSessionIdRef.current) {
+          if (ev.data && ev.data.size > 0 && mgr.isSessionCurrent(sessionId)) {
             audioChunksRef.current.push(ev.data);
           }
         };
         recorder.start(250);
         mediaRecorderRef.current = recorder;
       } catch (recErr) {
-        console.warn('MediaRecorder unavailable, falling back to Web Speech only:', recErr);
+        devLog('mediarecorder_unavailable', { error: String(recErr) });
       }
     }
 
     if (!SpeechRec) {
-      // MediaRecorder-only mode (e.g. Firefox): let user speak and tap Stop/Send after pause
-      setVoiceState('query_listening');
+      mgr.transition('LISTENING', 'mediarecorder_only_ready', { sessionMode: 'query' });
+      syncStateUI();
       return true;
     }
 
     try {
       const recognition = new SpeechRec();
       recognitionRef.current = recognition;
-      activeModeRef.current = 'query';
 
       recognition.continuous = true;
       recognition.interimResults = true;
@@ -559,15 +743,15 @@ export function useSakhiVoice({
       recognition.maxAlternatives = 3;
 
       recognition.onstart = () => {
-        if (sessionId !== activeSessionIdRef.current) return;
-        setVoiceState('query_listening');
+        if (!mgr.isSessionCurrent(sessionId)) return;
+        mgr.transition('LISTENING', 'query_recognition_started', { sessionMode: 'query' });
+        syncStateUI();
         setErrorMessage(null);
       };
 
       recognition.onresult = (event: any) => {
-        if (sessionId !== activeSessionIdRef.current) return;
+        if (!mgr.isSessionCurrent(sessionId)) return;
 
-        // CRITICAL FIX: Accumulate from index 0 across the entire session so earlier sentences are NEVER overwritten!
         const finalSegments: string[] = [];
         const interimSegments: string[] = [];
         let confSum = 0;
@@ -585,9 +769,8 @@ export function useSakhiVoice({
               confSum += result[0].confidence;
               confCount += 1;
             }
-            // Check alternatives for negation polarity flip (e.g. "feeling better" vs "not feeling better")
-            if (result.length > 1) {
-              const altText = result[1]?.transcript?.trim() || '';
+            for (let a = 1; a < result.length; a++) {
+              const altText = result[a]?.transcript?.trim() || '';
               if (altText && hasNegation(primary) !== hasNegation(altText)) {
                 conflictDetected = true;
               }
@@ -603,7 +786,6 @@ export function useSakhiVoice({
           .trim();
 
         if (accumulatedPhrase) {
-          // Strict standalone voice control check during active query capture
           const standaloneCmd = detectVoiceCommand(accumulatedPhrase, true);
           if (standaloneCmd) {
             if (silenceTimerRef.current) {
@@ -613,24 +795,28 @@ export function useSakhiVoice({
             setInterimText('');
             currentTranscriptRef.current = '';
             stopRecognition();
+            mgr.transition('IDLE', 'standalone_voice_command', { force: true, sessionMode: 'none' });
+            syncStateUI();
             onVoiceCommandRef.current?.(standaloneCmd);
             return;
+          }
+
+          if (mgr.state === 'LISTENING') {
+            mgr.transition('RECORDING', 'speech_detected', { sessionMode: 'query' });
+            syncStateUI();
           }
 
           currentTranscriptRef.current = accumulatedPhrase;
           webSpeechConfidenceRef.current = confCount > 0 ? confSum / confCount : 0;
           hasAlternativesConflictRef.current = conflictDetected;
           setInterimText(accumulatedPhrase);
+          setRawTranscriptDiag(accumulatedPhrase);
 
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
           const allSegmentsFinal = interimSegments.length === 0 && finalSegments.length > 0;
-          const silenceDelayMs = allSegmentsFinal ? 900 : 1350;
+          const silenceDelayMs = allSegmentsFinal ? 950 : 1450;
           silenceTimerRef.current = setTimeout(() => {
-            if (
-              sessionId === activeSessionIdRef.current &&
-              activeModeRef.current === 'query' &&
-              !isSubmittedRef.current
-            ) {
+            if (mgr.isSessionCurrent(sessionId) && mgr.sessionMode === 'query' && !isSubmittedRef.current) {
               finalizeAndSubmit();
             }
           }, silenceDelayMs);
@@ -638,13 +824,27 @@ export function useSakhiVoice({
       };
 
       recognition.onerror = (event: any) => {
-        if (sessionId !== activeSessionIdRef.current) return;
-        console.warn('Speech recognition error event:', event.error);
-        if (event.error === 'not-allowed') {
+        if (!mgr.isSessionCurrent(sessionId)) return;
+        devLog('query_recognition_error', { error: event.error });
+
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          queryActiveRef.current = false;
           setPermissionState('denied');
+          permissionStateRef.current = 'denied';
+          setMicInitStatus('failed');
           setErrorMessage('Microphone blocked. Please allow microphone in Chrome settings.');
-          setVoiceState('error');
           stopRecognition();
+          mgr.transition('ERROR', 'query_not_allowed', { force: true, error: event.error });
+          syncStateUI();
+        } else if (event.error === 'audio-capture') {
+          queryActiveRef.current = false;
+          setMicInitStatus('failed');
+          setErrorMessage('Microphone unavailable or busy in another application.');
+          stopRecognition();
+          mgr.transition('ERROR', 'query_audio_capture', { force: true, error: event.error });
+          syncStateUI();
+        } else if (event.error === 'network') {
+          setErrorMessage('Speech recognition network error. Capturing audio for backup transcription...');
         } else if (event.error === 'no-speech') {
           if (!currentTranscriptRef.current && audioChunksRef.current.length === 0) {
             setErrorMessage('No speech detected. Please speak clearly into your microphone.');
@@ -655,14 +855,17 @@ export function useSakhiVoice({
       };
 
       recognition.onend = () => {
-        if (sessionId !== activeSessionIdRef.current) return;
-        if (activeModeRef.current === 'query' && !isSubmittedRef.current) {
+        if (!mgr.isSessionCurrent(sessionId)) return;
+        if (mgr.sessionMode === 'query' && !isSubmittedRef.current) {
           if (currentTranscriptRef.current.trim() || audioChunksRef.current.length > 4) {
             finalizeAndSubmit();
           } else {
-            setVoiceState('idle');
+            queryActiveRef.current = false;
             stopHardwareStream();
-            activeModeRef.current = 'none';
+            mgr.invalidateCurrentSession();
+            mgr.transition('IDLE', 'query_ended_empty', { force: true, sessionMode: 'none' });
+            syncStateUI();
+            scheduleWakeWordRecovery(450);
           }
         }
       };
@@ -670,132 +873,248 @@ export function useSakhiVoice({
       recognition.start();
       return true;
     } catch (err: any) {
+      queryActiveRef.current = false;
       stopHardwareStream();
-      setVoiceState('error');
-      setErrorMessage(err.message || 'Failed to start speech recognition.');
+      mgr.transition('ERROR', 'query_start_exception', { force: true, error: err?.message || 'Start failed' });
+      syncStateUI();
+      setErrorMessage(err?.message || 'Failed to start speech recognition.');
       return false;
     }
-  }, [language, setupAudioMonitoring, stopHardwareStream, stopRecognition, finalizeAndSubmit]);
+  }, [
+    devLog,
+    finalizeAndSubmit,
+    language,
+    scheduleWakeWordRecovery,
+    setupAudioMonitoring,
+    stopHardwareStream,
+    stopRecognition,
+    syncStateUI,
+  ]);
 
-  // 2. START WAKE-WORD LISTENING ("Hey Sakhi" in-app active loop)
-  const startWakeWordListening = useCallback(async (force = false): Promise<boolean> => {
-    const isEnabled = force || wakeWordEnabledRef.current;
-    if (!isEnabled || isSpeaking || isManuallyStoppedRef.current) return false;
-    if (document.visibilityState === 'hidden') return false;
+  // 2. START WAKE-WORD LISTENING ("Hey Sakhi" single-instance guarded loop)
+  const startWakeWordListening = useCallback(
+    async (force = false): Promise<boolean> => {
+      const isEnabled = force || wakeWordEnabledRef.current;
+      if (!isEnabled || interactionModeRef.current === 'text_only') return false;
+      if (isSpeakingRef.current || queryActiveRef.current) return false;
+      if (document.visibilityState === 'hidden') return false;
 
+      const mgr = managerRef.current;
+      // Do not interrupt active recording, transcription, AI processing, or speaking
+      if (
+        mgr.sessionMode === 'query' ||
+        mgr.state === 'LISTENING' ||
+        mgr.state === 'RECORDING' ||
+        mgr.state === 'TRANSCRIBING' ||
+        mgr.state === 'PROCESSING' ||
+        mgr.state === 'SPEAKING'
+      ) {
+        return false;
+      }
+
+      // Already actively listening for wake word on current session
+      if (mgr.sessionMode === 'wake' && mgr.state === 'WAITING_FOR_WAKE_WORD' && recognitionRef.current) {
+        return true;
+      }
+
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (!SpeechRec) {
+        setWakeEngineStatus('inactive');
+        return false;
+      }
+
+      detachAndAbortRecognition();
+      stopHardwareStream();
+
+      const sessionId = mgr.allocateSession('wake');
+      setWakeEngineStatus('arming');
+      mgr.transition('INITIALIZING', 'arming_wake_word', { force: true, sessionMode: 'wake' });
+      syncStateUI();
+
+      try {
+        const recognition = new SpeechRec();
+        recognitionRef.current = recognition;
+
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = language === 'kn' ? 'kn-IN' : 'en-IN';
+        recognition.maxAlternatives = 3;
+
+        recognition.onstart = () => {
+          if (!mgr.isSessionCurrent(sessionId)) return;
+          needsGestureWakeRef.current = false;
+          setMicInitStatus('ready');
+          setWakeEngineStatus('listening');
+          setErrorMessage(null);
+          mgr.transition('WAITING_FOR_WAKE_WORD', 'wake_recognition_started', { sessionMode: 'wake' });
+          syncStateUI();
+          devLog('wake_listening_started', { sessionId });
+        };
+
+        recognition.onresult = (event: any) => {
+          if (!mgr.isSessionCurrent(sessionId)) return;
+
+          const resultMatch = matchWakeWordInResults(event.results, event.resultIndex || 0);
+          if (resultMatch.heardSnippet) {
+            setWakeHeardSnippet(resultMatch.heardSnippet);
+          }
+
+          if (resultMatch.matched) {
+            playChime(659.25, 987.77);
+            setWakeEngineStatus('detected');
+            setWakeHeardSnippet(`✨ "${resultMatch.matchedPhrase}" Recognized!`);
+
+            // Immediately terminate wake recognition session to guarantee zero overlap
+            detachAndAbortRecognition();
+            mgr.invalidateCurrentSession();
+
+            const inlineQuery = resultMatch.trailingQuery;
+            const hasInlineQuery = Boolean(resultMatch.isFinal && inlineQuery.split(/\s+/).length >= 3);
+
+            syncStateUI(true);
+            devLog('wake_word_matched', { sessionId, hasInlineQuery });
+            onWakeDetectedRef.current?.(hasInlineQuery);
+
+            if (hasInlineQuery) {
+              setRawTranscriptDiag(inlineQuery);
+              setProcessedTranscriptDiag(inlineQuery);
+              setAiProcessingStatus('processing');
+              mgr.transition('PROCESSING', 'wake_inline_query', { force: true, sessionMode: 'none' });
+              syncStateUI();
+              onQueryCapturedRef.current?.(inlineQuery, {
+                recordingId: sessionId,
+                rawWebSpeech: inlineQuery,
+                webSpeechConfidence: 0.9,
+                verifiedTranscript: inlineQuery,
+                verifiedConfidence: 0.9,
+                provider: 'web_speech_fallback',
+                timestamp: new Date().toISOString(),
+              });
+            } else {
+              // Handoff cleanly to full query listening after chime/UI reveal
+              queryActiveRef.current = true;
+              mgr.transition('LISTENING', 'wake_handoff_to_query', { force: true, sessionMode: 'query' });
+              syncStateUI();
+              queryHandoffTimerRef.current = setTimeout(() => {
+                queryHandoffTimerRef.current = null;
+                if (wakeWordEnabledRef.current || force) {
+                  startQueryListeningRef.current();
+                }
+              }, 160);
+            }
+          }
+        };
+
+        recognition.onerror = (event: any) => {
+          if (!mgr.isSessionCurrent(sessionId)) return;
+          devLog('wake_recognition_error', { error: event.error, perm: permissionStateRef.current });
+
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            detachAndAbortRecognition();
+            mgr.invalidateCurrentSession();
+
+            if (permissionStateRef.current === 'denied') {
+              setMicInitStatus('failed');
+              setWakeEngineStatus('error');
+              setErrorMessage('Microphone blocked. Allow Microphone in Chrome settings.');
+              mgr.transition('ERROR', 'wake_permission_denied', { force: true, error: event.error });
+            } else {
+              // Browser requires a user gesture before auto-arming continuous mic after page reload
+              needsGestureWakeRef.current = true;
+              setMicInitStatus('gesture_required');
+              setWakeEngineStatus('inactive');
+              mgr.transition('IDLE', 'wake_awaiting_user_gesture', { force: true, sessionMode: 'none' });
+            }
+            syncStateUI();
+          } else if (event.error === 'audio-capture') {
+            detachAndAbortRecognition();
+            mgr.invalidateCurrentSession();
+            setMicInitStatus('failed');
+            setWakeEngineStatus('error');
+            setErrorMessage('Microphone is unavailable or in use by another app.');
+            mgr.transition('ERROR', 'wake_audio_capture', { force: true, error: event.error });
+            syncStateUI();
+          }
+          // no-speech and aborted are normal on silent timeouts -> onend handles recovery cleanly
+        };
+
+        recognition.onend = () => {
+          if (!mgr.isSessionCurrent(sessionId)) return;
+          recognitionRef.current = null;
+
+          if (
+            wakeWordEnabledRef.current &&
+            interactionModeRef.current !== 'text_only' &&
+            !isSpeakingRef.current &&
+            !queryActiveRef.current &&
+            !needsGestureWakeRef.current &&
+            permissionStateRef.current !== 'denied' &&
+            document.visibilityState === 'visible'
+          ) {
+            mgr.invalidateCurrentSession();
+            setWakeEngineStatus('arming');
+            scheduleWakeWordRecovery(320);
+          } else {
+            mgr.invalidateCurrentSession();
+            if (!queryActiveRef.current) {
+              setWakeEngineStatus('inactive');
+              mgr.transition('IDLE', 'wake_stopped', { force: true, sessionMode: 'none' });
+              syncStateUI();
+            }
+          }
+        };
+
+        recognition.start();
+        return true;
+      } catch (err: any) {
+        detachAndAbortRecognition();
+        mgr.invalidateCurrentSession();
+        setWakeEngineStatus('error');
+        mgr.transition('IDLE', 'wake_start_failed', { force: true, sessionMode: 'none' });
+        syncStateUI();
+        devLog('wake_start_exception', { error: err?.message });
+        return false;
+      }
+    },
+    [
+      detachAndAbortRecognition,
+      devLog,
+      language,
+      playChime,
+      scheduleWakeWordRecovery,
+      stopHardwareStream,
+      syncStateUI,
+    ]
+  );
+
+  // 3. BARGE-IN LISTENER (Active only while Sakhi actively speaks in voice modes)
+  const startBargeInListening = useCallback(async (): Promise<boolean> => {
+    if (interactionModeRef.current === 'text_only') return false;
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) return false;
-    if (activeModeRef.current === 'query') return false;
 
-    stopRecognition();
+    const mgr = managerRef.current;
+    detachAndAbortRecognition();
+    const sessionId = mgr.allocateSession('barge_in');
+    mgr.transition('SPEAKING', 'start_barge_in', { force: true, sessionMode: 'barge_in' });
+    syncStateUI();
 
     try {
       const recognition = new SpeechRec();
       recognitionRef.current = recognition;
-      activeModeRef.current = 'wake';
 
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = language === 'kn' ? 'kn-IN' : 'en-IN';
       recognition.maxAlternatives = 3;
 
-      recognition.onstart = () => setVoiceState('wake_listening');
+      recognition.onstart = () => {
+        if (!mgr.isSessionCurrent(sessionId)) return;
+        syncStateUI();
+      };
 
       recognition.onresult = (event: any) => {
-        const lastIndex = event.results.length - 1;
-        const resultObj = event.results[lastIndex];
-        const transcript = resultObj[0]?.transcript?.trim().toLowerCase() || '';
-
-        if (transcript) setWakeHeardSnippet(transcript);
-
-        const wakeRegex = /(?:hey|hai|hi|ok|hello|ay)?\s*(?:sakhi|saki|sachi|sukhi|sake|saakhi|saaki|sharkey|sookie|sakh|suki|saathi|ಹೇ\s*ಸಖಿ|ಸಖಿ|ಸಖೀ)/i;
-        const match = transcript.match(wakeRegex);
-
-        if (match) {
-          playChime(659.25, 987.77);
-          setVoiceState('wake_detected');
-          setWakeHeardSnippet('✨ "Hey Sakhi" Recognized!');
-          stopRecognition();
-
-          onWakeDetectedRef.current?.();
-
-          // Only use trailing text after wake word if it was a completed final result with a full clause;
-          // otherwise let onWakeWordDetected initiate fresh query listening without double-triggering.
-          const afterWake = transcript.slice(match.index! + match[0].length).trim();
-          if (resultObj.isFinal && afterWake.split(/\s+/).length >= 3) {
-            onQueryCapturedRef.current?.(afterWake);
-          } else if (!onWakeDetectedRef.current) {
-            setTimeout(() => {
-              startQueryListening();
-            }, 150);
-          }
-        }
-      };
-
-      recognition.onerror = (event: any) => {
-        if (event.error === 'not-allowed') {
-          setPermissionState('denied');
-          setVoiceState('idle');
-          setErrorMessage('Microphone blocked. Allow Microphone in Chrome settings.');
-        }
-      };
-
-      recognition.onend = () => {
-        if (
-          wakeWordEnabledRef.current &&
-          !isManuallyStoppedRef.current &&
-          !isSpeaking &&
-          activeModeRef.current === 'wake' &&
-          document.visibilityState === 'visible'
-        ) {
-          setTimeout(() => {
-            if (wakeWordEnabledRef.current && !isManuallyStoppedRef.current && !isSpeaking) {
-              try {
-                recognition.start();
-              } catch {
-                startWakeWordListening();
-              }
-            }
-          }, 250);
-        } else if (activeModeRef.current === 'wake') {
-          setVoiceState('idle');
-          activeModeRef.current = 'none';
-        }
-      };
-
-      recognition.start();
-      return true;
-    } catch {
-      setVoiceState('idle');
-      return false;
-    }
-  }, [language, playChime, startQueryListening, stopRecognition]);
-
-  // 3. BARGE-IN LISTENER (Active only while Sakhi speaks)
-  const startBargeInListening = useCallback(async (): Promise<boolean> => {
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) return false;
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {}
-      recognitionRef.current = null;
-    }
-
-    try {
-      const recognition = new SpeechRec();
-      recognitionRef.current = recognition;
-      activeModeRef.current = 'barge_in';
-
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = language === 'kn' ? 'kn-IN' : 'en-IN';
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => setVoiceState('barge_in');
-
-      recognition.onresult = (event: any) => {
+        if (!mgr.isSessionCurrent(sessionId)) return;
         let text = '';
         for (let i = event.resultIndex; i < event.results.length; ++i) {
           text += event.results[i][0].transcript;
@@ -803,23 +1122,70 @@ export function useSakhiVoice({
         text = text.trim();
         if (!text) return;
 
+        // 1. Instant voice command interruption ("Stop", "Be quiet", "Listen", etc.)
         const cmd = detectVoiceCommand(text, false);
         if (cmd) {
           stopRecognition();
+          mgr.transition('IDLE', 'barge_in_command', { force: true, sessionMode: 'none' });
+          syncStateUI();
           onVoiceCommandRef.current?.(cmd);
+          return;
+        }
+
+        // 2. Instant "Hey Sakhi" barge-in interruption to start a new interaction immediately
+        const wakeMatch = matchWakeWordInResults(event.results, event.resultIndex || 0);
+        if (wakeMatch.matched) {
+          playChime(659.25, 987.77);
+          setWakeEngineStatus('detected');
+          setWakeHeardSnippet(`✨ "${wakeMatch.matchedPhrase}" Interrupted!`);
+
+          detachAndAbortRecognition();
+          mgr.invalidateCurrentSession();
+
+          const inlineQuery = wakeMatch.trailingQuery;
+          const hasInlineQuery = Boolean(wakeMatch.isFinal && inlineQuery.split(/\s+/).length >= 3);
+
+          // Stop active TTS playback immediately inside onWakeDetected without calling cancelListening()
+          syncStateUI(true);
+          onWakeDetectedRef.current?.(hasInlineQuery);
+
+          if (hasInlineQuery) {
+            setRawTranscriptDiag(inlineQuery);
+            setProcessedTranscriptDiag(inlineQuery);
+            setAiProcessingStatus('processing');
+            mgr.transition('PROCESSING', 'barge_in_wake_inline', { force: true, sessionMode: 'none' });
+            syncStateUI();
+            onQueryCapturedRef.current?.(inlineQuery, {
+              recordingId: sessionId,
+              rawWebSpeech: inlineQuery,
+              webSpeechConfidence: 0.9,
+              verifiedTranscript: inlineQuery,
+              verifiedConfidence: 0.9,
+              provider: 'web_speech_fallback',
+              timestamp: new Date().toISOString(),
+            });
+          } else {
+            queryActiveRef.current = true;
+            mgr.transition('LISTENING', 'barge_in_wake_handoff', { force: true, sessionMode: 'query' });
+            syncStateUI();
+            queryHandoffTimerRef.current = setTimeout(() => {
+              queryHandoffTimerRef.current = null;
+              startQueryListeningRef.current();
+            }, 140);
+          }
         }
       };
 
       recognition.onerror = () => {};
       recognition.onend = () => {
-        if (activeModeRef.current === 'barge_in') {
+        if (!mgr.isSessionCurrent(sessionId)) return;
+        recognitionRef.current = null;
+        if (isSpeakingRef.current && interactionModeRef.current !== 'text_only') {
           setTimeout(() => {
-            if (activeModeRef.current === 'barge_in') {
-              try {
-                recognition.start();
-              } catch {}
+            if (mgr.isSessionCurrent(sessionId) && isSpeakingRef.current) {
+              startBargeInListening();
             }
-          }, 250);
+          }, 300);
         }
       };
 
@@ -828,64 +1194,192 @@ export function useSakhiVoice({
     } catch {
       return false;
     }
-  }, [language, stopRecognition]);
+  }, [detachAndAbortRecognition, language, playChime, stopRecognition, syncStateUI]);
 
   useEffect(() => {
-    if (isSpeaking) {
-      setVoiceState('speaking');
-      startBargeInListening();
-    } else {
-      if (activeModeRef.current === 'barge_in') stopRecognition();
-      if (isContinuousMode && !isManuallyStoppedRef.current) {
-        const timer = setTimeout(() => {
-          playChime(523.25, 659.25);
-          startQueryListening();
-        }, 500);
-        return () => clearTimeout(timer);
-      } else if (wakeWordEnabledRef.current && !isManuallyStoppedRef.current) {
-        const timer = setTimeout(() => startWakeWordListening(), 400);
-        return () => clearTimeout(timer);
-      } else if (voiceState === 'speaking' || voiceState === 'barge_in') {
-        setVoiceState('idle');
-      }
-    }
-  }, [isSpeaking, isContinuousMode, playChime, startBargeInListening, startQueryListening, startWakeWordListening, stopRecognition, voiceState]);
+    startQueryListeningRef.current = startQueryListening;
+    startWakeWordListeningRef.current = startWakeWordListening;
+  }, [startQueryListening, startWakeWordListening]);
 
+  // Explicit deterministic handler when AI chat request completes (with or without TTS)
+  const notifyProcessingComplete = useCallback(
+    (willSpeak: boolean) => {
+      const mgr = managerRef.current;
+      setAiProcessingStatus('completed');
+
+      if (speakFallbackTimerRef.current) {
+        clearTimeout(speakFallbackTimerRef.current);
+        speakFallbackTimerRef.current = null;
+      }
+
+      if (willSpeak && interactionModeRef.current !== 'text_only') {
+        mgr.transition('SPEAKING', 'awaiting_tts_playback', { force: true, sessionMode: 'none' });
+        syncStateUI();
+        // Guard: if browser blocks TTS or speechSynthesis fails to trigger onstart within 1.8s, recover cleanly
+        speakFallbackTimerRef.current = setTimeout(() => {
+          speakFallbackTimerRef.current = null;
+          if (!isSpeakingRef.current && mgr.state === 'SPEAKING') {
+            if (isContinuousModeRef.current && interactionModeRef.current !== 'text_only') {
+              playChime(523.25, 659.25);
+              startQueryListeningRef.current();
+            } else {
+              mgr.transition('IDLE', 'tts_start_timeout_recovery', { force: true, sessionMode: 'none' });
+              syncStateUI();
+              scheduleWakeWordRecovery(250);
+            }
+          }
+        }, 1800);
+        return;
+      }
+
+      if (isContinuousModeRef.current && interactionModeRef.current !== 'text_only') {
+        playChime(523.25, 659.25);
+        startQueryListeningRef.current();
+      } else {
+        mgr.transition('IDLE', 'processing_finished_silent', { force: true, sessionMode: 'none' });
+        syncStateUI();
+        scheduleWakeWordRecovery(350);
+      }
+    },
+    [playChime, scheduleWakeWordRecovery, syncStateUI]
+  );
+
+  // React ONLY to `isSpeaking` edges (NO dependency on `voiceState` — eliminates restart loop!)
+  useEffect(() => {
+    const wasSpeaking = prevIsSpeakingRef.current;
+    prevIsSpeakingRef.current = isSpeaking;
+    const mgr = managerRef.current;
+
+    if (isSpeaking && !wasSpeaking) {
+      if (speakFallbackTimerRef.current) {
+        clearTimeout(speakFallbackTimerRef.current);
+        speakFallbackTimerRef.current = null;
+      }
+      if (ttsTailTimerRef.current) {
+        clearTimeout(ttsTailTimerRef.current);
+        ttsTailTimerRef.current = null;
+      }
+      if (wakeRestartTimerRef.current) {
+        clearTimeout(wakeRestartTimerRef.current);
+        wakeRestartTimerRef.current = null;
+      }
+      setWakeEngineStatus(wakeWordEnabledRef.current ? 'suspended' : 'inactive');
+      if (interactionModeRef.current !== 'text_only') {
+        startBargeInListening();
+      } else {
+        mgr.transition('SPEAKING', 'tts_speaking', { force: true, sessionMode: 'none' });
+        syncStateUI();
+      }
+    } else if (!isSpeaking && wasSpeaking) {
+      if (mgr.sessionMode === 'barge_in') {
+        detachAndAbortRecognition();
+        mgr.invalidateCurrentSession();
+      }
+      // 450ms acoustic tail delay prevents speaker TTS tail from falsely triggering wake word
+      ttsTailTimerRef.current = setTimeout(() => {
+        ttsTailTimerRef.current = null;
+        if (isSpeakingRef.current || queryActiveRef.current) return;
+        if (isContinuousModeRef.current && interactionModeRef.current !== 'text_only') {
+          playChime(523.25, 659.25);
+          startQueryListeningRef.current();
+        } else {
+          mgr.transition('IDLE', 'tts_finished', { force: true, sessionMode: 'none' });
+          syncStateUI();
+          scheduleWakeWordRecovery(120);
+        }
+      }, 450);
+    }
+  }, [
+    isSpeaking,
+    detachAndAbortRecognition,
+    playChime,
+    scheduleWakeWordRecovery,
+    startBargeInListening,
+    syncStateUI,
+  ]);
+
+  // Initial arm on mount / reload when wake word is enabled & voice mode active
+  useEffect(() => {
+    if (wakeWordEnabled && interactionMode !== 'text_only') {
+      const t = setTimeout(() => {
+        startWakeWordListeningRef.current(false);
+      }, 350);
+      return () => clearTimeout(t);
+    }
+  }, []); // Mount-only initialization
+
+  // Gesture fallback: whenever browser blocked pre-gesture wake arming, arm on first click/tap/key
+  useEffect(() => {
+    const handleGesture = () => {
+      if (
+        wakeWordEnabledRef.current &&
+        interactionModeRef.current !== 'text_only' &&
+        !isSpeakingRef.current &&
+        !queryActiveRef.current &&
+        (needsGestureWakeRef.current || managerRef.current.sessionMode === 'none')
+      ) {
+        needsGestureWakeRef.current = false;
+        startWakeWordListeningRef.current(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleGesture, { passive: true });
+    window.addEventListener('keydown', handleGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleGesture);
+      window.removeEventListener('keydown', handleGesture);
+    };
+  }, []);
+
+  // Page visibility handling
   useEffect(() => {
     const handleVisibility = () => {
+      const mgr = managerRef.current;
       if (document.visibilityState === 'hidden') {
-        if (activeModeRef.current === 'wake') {
+        if (mgr.sessionMode === 'wake') {
           stopRecognition();
-          setVoiceState('idle');
+          setWakeEngineStatus('inactive');
+          mgr.transition('IDLE', 'tab_hidden', { force: true, sessionMode: 'none' });
+          syncStateUI();
         }
       } else if (
         document.visibilityState === 'visible' &&
         wakeWordEnabledRef.current &&
-        !isManuallyStoppedRef.current &&
-        !isSpeaking &&
-        activeModeRef.current === 'none'
+        interactionModeRef.current !== 'text_only' &&
+        !isSpeakingRef.current &&
+        !queryActiveRef.current &&
+        mgr.sessionMode === 'none'
       ) {
-        startWakeWordListening();
+        scheduleWakeWordRecovery(250);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [isSpeaking, startWakeWordListening, stopRecognition]);
+  }, [scheduleWakeWordRecovery, stopRecognition, syncStateUI]);
 
+  // Native Android Wake-Word Event Bridge
   useEffect(() => {
     const handleNativeWake = (event: any) => {
       const spokenQuery = event?.detail?.query?.trim();
+      const mgr = managerRef.current;
       playChime(659.25, 987.77);
-      onWakeDetectedRef.current?.();
-      if (spokenQuery && spokenQuery.split(/\s+/).length >= 3) {
+      setWakeEngineStatus('detected');
+      const hasInline = Boolean(spokenQuery && spokenQuery.split(/\s+/).length >= 3);
+      syncStateUI(true);
+      onWakeDetectedRef.current?.(hasInline);
+      if (hasInline) {
+        setRawTranscriptDiag(spokenQuery);
+        setProcessedTranscriptDiag(spokenQuery);
+        setAiProcessingStatus('processing');
+        mgr.transition('PROCESSING', 'native_wake_inline_query', { force: true, sessionMode: 'none' });
+        syncStateUI();
         onQueryCapturedRef.current?.(spokenQuery);
       } else {
-        setTimeout(() => startQueryListening(), 400);
+        setTimeout(() => startQueryListeningRef.current(), 250);
       }
     };
     window.addEventListener('sakhiWakeWordTriggered', handleNativeWake);
     return () => window.removeEventListener('sakhiWakeWordTriggered', handleNativeWake);
-  }, [playChime, startQueryListening]);
+  }, [playChime, syncStateUI]);
 
   useEffect(() => {
     const bridge = (window as any).AndroidSakhiBridge;
@@ -896,22 +1390,6 @@ export function useSakhiVoice({
     }
   }, [language]);
 
-  useEffect(() => {
-    if (wakeWordEnabledRef.current) {
-      const handleGesture = () => {
-        if (wakeWordEnabledRef.current && activeModeRef.current === 'none' && !isSpeaking) {
-          startWakeWordListening(true);
-        }
-      };
-      window.addEventListener('click', handleGesture, { once: true });
-      window.addEventListener('touchstart', handleGesture, { once: true });
-      return () => {
-        window.removeEventListener('click', handleGesture);
-        window.removeEventListener('touchstart', handleGesture);
-      };
-    }
-  }, [isSpeaking, startWakeWordListening]);
-
   const toggleWakeWord = async () => {
     const next = !wakeWordEnabled;
     wakeWordEnabledRef.current = next;
@@ -920,12 +1398,12 @@ export function useSakhiVoice({
 
     const bridge = (window as any).AndroidSakhiBridge;
     if (next) {
-      isManuallyStoppedRef.current = false;
       const granted = await requestMicPermission();
       if (!granted) {
         wakeWordEnabledRef.current = false;
         setWakeWordEnabled(false);
         localStorage.setItem('medimate_wakeword_enabled', 'false');
+        setWakeEngineStatus('error');
         return;
       }
       if (bridge?.startWakeWordService) {
@@ -936,53 +1414,114 @@ export function useSakhiVoice({
       playChime(440, 880);
       startWakeWordListening(true);
     } else {
-      isManuallyStoppedRef.current = true;
       if (bridge?.stopWakeWordService) {
         try {
           bridge.stopWakeWordService();
         } catch {}
       }
-      stopRecognition();
-      setVoiceState('idle');
+      if (managerRef.current.sessionMode === 'wake') {
+        stopRecognition();
+        managerRef.current.transition('IDLE', 'wake_word_disabled', { force: true, sessionMode: 'none' });
+        syncStateUI();
+      }
+      setWakeEngineStatus('inactive');
       setWakeHeardSnippet('');
     }
   };
 
   const toggleContinuousMode = () => {
     const next = !isContinuousMode;
+    isContinuousModeRef.current = next;
     setIsContinuousMode(next);
     localStorage.setItem('medimate_continuous_mode', String(next));
   };
 
-  const updateInteractionMode = (mode: SakhiInteractionMode) => {
-    setInteractionMode(mode);
-    localStorage.setItem('medimate_interaction_mode', mode);
-  };
+  const updateInteractionMode = useCallback(
+    (mode: SakhiInteractionMode) => {
+      interactionModeRef.current = mode;
+      setInteractionMode(mode);
+      localStorage.setItem('medimate_interaction_mode', mode);
 
-  const manualStopListening = () => {
-    isManuallyStoppedRef.current = true;
-    if (activeModeRef.current === 'query' && (currentTranscriptRef.current.trim() || audioChunksRef.current.length > 2)) {
+      if (mode === 'text_only') {
+        stopRecognition();
+        setWakeEngineStatus('inactive');
+        managerRef.current.transition('IDLE', 'switched_to_text_only', { force: true, sessionMode: 'none' });
+        syncStateUI();
+      } else if (wakeWordEnabledRef.current && !isSpeakingRef.current && !queryActiveRef.current) {
+        scheduleWakeWordRecovery(250);
+      }
+    },
+    [scheduleWakeWordRecovery, stopRecognition, syncStateUI]
+  );
+
+  // Stop current query capture (submits if speech was captured, then re-arms wake word cleanly!)
+  const manualStopListening = useCallback(() => {
+    const mgr = managerRef.current;
+    if (mgr.sessionMode === 'query' && (currentTranscriptRef.current.trim() || audioChunksRef.current.length > 2)) {
       finalizeAndSubmit();
     } else {
       stopRecognition();
-      setVoiceState('idle');
       setInterimText('');
+      mgr.transition('IDLE', 'manual_stop_empty', { force: true, sessionMode: 'none' });
+      syncStateUI();
+      scheduleWakeWordRecovery(400);
     }
-  };
+  }, [finalizeAndSubmit, scheduleWakeWordRecovery, stopRecognition, syncStateUI]);
 
-  const cancelListening = () => {
-    isManuallyStoppedRef.current = true;
-    activeSessionIdRef.current = ++recordingSessionCounterRef.current; // invalidate any pending async stt
+  // Cancel current voice session cleanly without killing wake-word listener
+  const cancelListening = useCallback(() => {
+    const mgr = managerRef.current;
     stopRecognition();
-    setVoiceState('idle');
     setInterimText('');
-  };
+    setAiProcessingStatus('idle');
+    mgr.transition('IDLE', 'query_cancelled', { force: true, sessionMode: 'none' });
+    syncStateUI();
+    scheduleWakeWordRecovery(400);
+  }, [scheduleWakeWordRecovery, stopRecognition, syncStateUI]);
+
+  // Reset full voice & AI processing status back to wake standby (used on Clear Chat / hard reset)
+  const resetVoicePipeline = useCallback(() => {
+    stopRecognition();
+    setInterimText('');
+    setErrorMessage(null);
+    setAiProcessingStatus('idle');
+    managerRef.current.reset('pipeline_reset');
+    syncStateUI();
+    scheduleWakeWordRecovery(350);
+  }, [scheduleWakeWordRecovery, stopRecognition, syncStateUI]);
 
   useEffect(() => {
-    return () => stopRecognition();
+    return () => {
+      stopRecognition();
+    };
   }, [stopRecognition]);
 
+  const playbackStatus: PlaybackStatus = isVoiceMuted
+    ? 'muted'
+    : isPaused
+    ? 'paused'
+    : isSpeaking
+    ? 'speaking'
+    : 'idle';
+
+  const diagnostics: VoiceDiagnosticSnapshot = {
+    canonicalState,
+    legacyState: voiceState,
+    permissionState,
+    micInitStatus,
+    wakeEngineStatus,
+    recognitionSessionMode: managerRef.current.sessionMode,
+    activeSessionId: managerRef.current.activeSessionId,
+    rawTranscript: rawTranscriptDiag,
+    processedTranscript: processedTranscriptDiag,
+    aiProcessingStatus,
+    playbackStatus,
+    lastError: errorMessage || managerRef.current.lastError,
+    history: diagnosticHistory,
+  };
+
   return {
+    canonicalState,
     voiceState,
     interactionMode,
     updateInteractionMode,
@@ -996,9 +1535,13 @@ export function useSakhiVoice({
     errorMessage,
     permissionState,
     isSupported,
+    diagnostics,
     startQueryListening,
+    startWakeWordListening,
     stopListening: manualStopListening,
     cancelListening,
+    notifyProcessingComplete,
+    resetVoicePipeline,
     requestMicPermission,
   };
 }

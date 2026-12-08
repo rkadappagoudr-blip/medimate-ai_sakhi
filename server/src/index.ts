@@ -30,6 +30,7 @@ import consultationRoutes from './routes/consultations.js';
 import notificationRoutes from './routes/notifications.js';
 import sakhiRoutes from './routes/sakhi.js';
 import assistantRoutes from './routes/assistant.js';
+import discoveryRoutes from './routes/discovery.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -67,6 +68,7 @@ app.use('/api/consultations', consultationRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/sakhi', sakhiRoutes);
 app.use('/api/assistant', assistantRoutes);
+app.use('/api/discovery', discoveryRoutes);
 
 // Seed some initial verified doctors if none exist
 async function seedInitialData() {
@@ -84,8 +86,8 @@ async function seedInitialData() {
       [doc1Id, hash]
     );
     execute(
-      `INSERT INTO doctor_profiles (id, user_id, specialization, license_number, clinic_name, clinic_address, bio, experience, consultation_fee, is_verified, available_for_online)
-       VALUES (?, ?, 'Cardiologist', 'KA-MED-44219', 'HeartCare Specialty Clinic', 'Indiranagar, Bengaluru, Karnataka', 'Senior Consultant Cardiologist with 14+ years experience managing cardiovascular health and hypertension.', 14, 800, 1, 1)`,
+      `INSERT INTO doctor_profiles (id, user_id, specialization, license_number, clinic_name, clinic_address, bio, experience, consultation_fee, is_verified, available_for_online, latitude, longitude, city, pincode, operating_hours)
+       VALUES (?, ?, 'Cardiologist', 'KA-MED-44219', 'HeartCare Specialty Clinic', 'Indiranagar, Bengaluru, Karnataka', 'Senior Consultant Cardiologist with 14+ years experience managing cardiovascular health and hypertension.', 14, 800, 1, 1, 12.9784, 77.6408, 'Bengaluru', '560038', 'Mo-Sa 09:00-18:00')`,
       [uuidv4(), doc1Id]
     );
 
@@ -96,8 +98,8 @@ async function seedInitialData() {
       [doc2Id, hash]
     );
     execute(
-      `INSERT INTO doctor_profiles (id, user_id, specialization, license_number, clinic_name, clinic_address, bio, experience, consultation_fee, is_verified, available_for_online)
-       VALUES (?, ?, 'General Physician', 'KA-MED-38102', 'Apollo Health City', 'Jayanagar, Bengaluru, Karnataka', 'Compassionate family physician specializing in preventive healthcare, diabetes, and geriatrics.', 10, 500, 1, 1)`,
+      `INSERT INTO doctor_profiles (id, user_id, specialization, license_number, clinic_name, clinic_address, bio, experience, consultation_fee, is_verified, available_for_online, latitude, longitude, city, pincode, operating_hours)
+       VALUES (?, ?, 'General Physician', 'KA-MED-38102', 'Apollo Health City', 'Jayanagar, Bengaluru, Karnataka', 'Compassionate family physician specializing in preventive healthcare, diabetes, and geriatrics.', 10, 500, 1, 1, 12.9308, 77.5838, 'Bengaluru', '560011', 'Mo-Sa 09:00-17:30')`,
       [uuidv4(), doc2Id]
     );
 
@@ -164,6 +166,15 @@ async function seedInitialData() {
     }
     // Ensure no legacy 'Sunita' records exist
     execute("UPDATE users SET full_name = 'Patient' WHERE full_name LIKE '%Sunita%' OR email = 'patient@medimate.ai'");
+    // Backfill location metadata for existing seeded MediMate doctors if missing
+    execute(
+      `UPDATE doctor_profiles SET latitude = COALESCE(latitude, 12.9784), longitude = COALESCE(longitude, 77.6408), city = COALESCE(city, 'Bengaluru'), pincode = COALESCE(pincode, '560038'), operating_hours = COALESCE(operating_hours, 'Mo-Sa 09:00-18:00')
+       WHERE license_number = 'KA-MED-44219'`
+    );
+    execute(
+      `UPDATE doctor_profiles SET latitude = COALESCE(latitude, 12.9308), longitude = COALESCE(longitude, 77.5838), city = COALESCE(city, 'Bengaluru'), pincode = COALESCE(pincode, '560011'), operating_hours = COALESCE(operating_hours, 'Mo-Sa 09:00-17:30')
+       WHERE license_number = 'KA-MED-38102'`
+    );
   }
 
   // Ensure demo users have real initial database notifications if none exist yet

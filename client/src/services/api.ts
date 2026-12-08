@@ -162,6 +162,10 @@ export const api = {
     return request<any>('/sakhi/transcribe', { method: 'POST', body: formData });
   },
   explainReportWithSakhi: (reportId: string) => request<any>(`/sakhi/explain-report/${reportId}`, { method: 'POST' }),
+  getSakhiSession: (sessionId?: string) =>
+    request<any>(`/sakhi/session${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
+  resetSakhiSession: () => request<any>('/sakhi/session/reset', { method: 'POST' }),
+  getSakhiAuditLogs: () => request<any>('/sakhi/audit-logs'),
 
   // Personal Assistant Contacts & Reminders
   getContacts: () => request<any>('/assistant/contacts'),
@@ -175,5 +179,28 @@ export const api = {
   updateReminder: (id: string, data: any) =>
     request<any>(`/assistant/reminders/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteReminder: (id: string) => request<any>(`/assistant/reminders/${id}`, { method: 'DELETE' }),
+
+  // Sakhi Smart Healthcare Discovery & Booking
+  getDiscoveryConfig: () => request<any>('/discovery/config'),
+  suggestLocations: (q: string) => request<any>(`/discovery/locations/suggest?q=${encodeURIComponent(q)}`),
+  reverseGeocode: (lat: number, lng: number, consentGranted: boolean) =>
+    request<any>('/discovery/locations/reverse', {
+      method: 'POST',
+      body: JSON.stringify({ lat, lng, consentGranted }),
+    }),
+  searchClinics: (data: {
+    symptoms?: string;
+    specialty?: string;
+    locationSource: 'geolocation' | 'manual';
+    consentGranted?: boolean;
+    lat?: number;
+    lng?: number;
+    manualQuery?: string;
+    travelMode?: 'driving' | 'walking' | 'two_wheeler';
+  }) => request<any>('/discovery/search', { method: 'POST', body: JSON.stringify(data) }),
+  getDiscoverySlots: (doctorId: string, date: string) =>
+    request<any>(`/discovery/slots/${doctorId}/${date}`),
+  bookDiscoveredAppointment: (data: any) =>
+    request<any>('/discovery/book', { method: 'POST', body: JSON.stringify(data) }),
 };
 

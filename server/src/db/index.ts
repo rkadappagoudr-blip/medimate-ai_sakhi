@@ -100,6 +100,12 @@ function createTables(database: Database): void {
       consultation_fee REAL,
       is_verified INTEGER DEFAULT 0,
       available_for_online INTEGER DEFAULT 1,
+      latitude REAL,
+      longitude REAL,
+      city TEXT,
+      pincode TEXT,
+      operating_hours TEXT,
+      booking_url TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -205,6 +211,9 @@ function createTables(database: Database): void {
       follow_up_instructions TEXT,
       cancelled_at TEXT,
       cancel_reason TEXT,
+      booking_reference TEXT,
+      clinic_name TEXT,
+      clinic_address TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (patient_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -332,6 +341,49 @@ function createTables(database: Database): void {
     )
   `);
 
+  database.run(`
+    CREATE TABLE IF NOT EXISTS sakhi_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT DEFAULT 'Sakhi Assistant Session',
+      summary TEXT,
+      task_state_json TEXT DEFAULT '{}',
+      session_memory_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS sakhi_messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      sender TEXT NOT NULL CHECK(sender IN ('user', 'sakhi')),
+      text TEXT NOT NULL,
+      task_plan_json TEXT,
+      tools_used_json TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (session_id) REFERENCES sakhi_sessions(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS sakhi_user_memory (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      memory_key TEXT NOT NULL,
+      memory_value TEXT NOT NULL,
+      consent_granted INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, memory_key),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+
   // Create indexes for frequently queried columns
   database.run(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_patient_profiles_user_id ON patient_profiles(user_id)`);
@@ -350,6 +402,33 @@ function createTables(database: Database): void {
   database.run(`CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_contacts_user_id ON contacts(user_id)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_reminders_user_id ON reminders(user_id)`);
+  database.run(`CREATE INDEX IF NOT EXISTS idx_sakhi_sessions_user_id ON sakhi_sessions(user_id)`);
+  database.run(`CREATE INDEX IF NOT EXISTS idx_sakhi_messages_session_id ON sakhi_messages(session_id)`);
+  database.run(`CREATE INDEX IF NOT EXISTS idx_sakhi_user_memory_user_id ON sakhi_user_memory(user_id)`);
+
+  // Safe schema migrations for existing SQLite databases
+  const ensureColumn = (table: string, column: string, definition: string) => {
+    const stmt = database.prepare(`PRAGMA table_info(${table})`);
+    const cols: string[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as any;
+      if (row.name) cols.push(String(row.name));
+    }
+    stmt.free();
+    if (!cols.includes(column)) {
+      database.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  ensureColumn('doctor_profiles', 'latitude', 'REAL');
+  ensureColumn('doctor_profiles', 'longitude', 'REAL');
+  ensureColumn('doctor_profiles', 'city', 'TEXT');
+  ensureColumn('doctor_profiles', 'pincode', 'TEXT');
+  ensureColumn('doctor_profiles', 'operating_hours', 'TEXT');
+  ensureColumn('doctor_profiles', 'booking_url', 'TEXT');
+  ensureColumn('appointments', 'booking_reference', 'TEXT');
+  ensureColumn('appointments', 'clinic_name', 'TEXT');
+  ensureColumn('appointments', 'clinic_address', 'TEXT');
 }
 
 /**

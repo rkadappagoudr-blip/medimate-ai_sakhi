@@ -33,6 +33,11 @@ import {
 import { useAccessibility } from '../../contexts/AccessibilityContext';
 import { useSakhi } from '../../contexts/SakhiContext';
 import { isNativeAndroidHost, requestAppNotificationPermission } from '../../services/platformActions';
+import {
+  LocationAcquisitionCard,
+  ClinicComparisonView,
+  DiscoveryBookingModal,
+} from './SakhiDiscoveryCards';
 
 export const SakhiEmblem: React.FC<{ className?: string; isPulsing?: boolean }> = ({
   className = 'w-7 h-7',
@@ -148,6 +153,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
     activeReminderAlert,
     dismissReminderAlert,
     voiceState,
+    voiceDiagnostics,
     interactionMode,
     updateInteractionMode,
     isContinuousMode,
@@ -165,11 +171,41 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
     stopListening,
     cancelListening,
     requestMicPermission,
+    showLocationPrompt,
+    locationPromptMeta,
+    discoveryResult,
+    isDiscoveryLoading,
+    discoveryError,
+    selectedBookingClinic,
+    submitDiscoveryGeolocation,
+    submitDiscoveryManualLocation,
+    changeDiscoveryTravelMode,
+    clearDiscovery,
+    openBookingForClinic,
+    closeBookingModal,
+    activeTaskPlan,
+    appointmentOptions,
+    confirmedBooking,
+    selectAppointmentOption,
+    clearBookingConfirmation,
   } = useSakhi();
+
+  const [isChangingLocation, setIsChangingLocation] = useState(false);
+  const [showVoiceDiagnostics, setShowVoiceDiagnostics] = useState(false);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, interimText, isLoading, pendingAction]);
+  }, [
+    messages,
+    interimText,
+    isLoading,
+    pendingAction,
+    showLocationPrompt,
+    discoveryResult,
+    activeTaskPlan,
+    appointmentOptions,
+    confirmedBooking,
+  ]);
 
   const handleSendClick = async (customText?: string) => {
     const text = customText ?? input;
@@ -221,12 +257,22 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
   const orbPhaseLabel =
     voiceState === 'query_listening'
       ? 'Listening...'
+      : voiceDiagnostics.canonicalState === 'TRANSCRIBING'
+      ? 'Transcribing...'
+      : isDiscoveryLoading || pendingAction || activeTaskPlan?.phase === 'awaiting_confirmation'
+      ? pendingAction
+        ? 'Awaiting Confirmation'
+        : 'Executing Task...'
+      : activeTaskPlan?.phase === 'planning'
+      ? 'Planning...'
       : voiceState === 'processing' || isLoading
-      ? 'Processing...'
+      ? 'Thinking...'
       : isSpeaking && !isPaused
       ? 'Speaking...'
       : isPaused
       ? 'Paused'
+      : wakeWordEnabled && voiceDiagnostics.micInitStatus === 'gesture_required'
+      ? 'Tap to Arm "Hey Sakhi"'
       : wakeWordEnabled
       ? 'Say "Hey Sakhi"'
       : 'Tap Orb to Speak';
@@ -523,6 +569,36 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
             <span>Tools are allowlisted and require your confirmation before dialing, SMS, or external actions.</span>
           </div>
+
+          {import.meta.env.DEV && (
+            <div className="border-t border-[#D7EBFB] pt-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-midnight-600">
+                  Developer Voice Diagnostics
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowVoiceDiagnostics(prev => !prev)}
+                  className="px-2 py-0.5 rounded bg-white border border-midnight-200 text-[10px] font-bold text-midnight-700"
+                >
+                  {showVoiceDiagnostics ? 'Hide' : 'Inspect'}
+                </button>
+              </div>
+              {showVoiceDiagnostics && (
+                <div className="bg-slate-900 text-slate-100 rounded-xl p-2.5 text-[10px] font-mono space-y-1">
+                  <div>perm: {voiceDiagnostics.permissionState} | mic: {voiceDiagnostics.micInitStatus}</div>
+                  <div>wakeEngine: {voiceDiagnostics.wakeEngineStatus} | state: {voiceDiagnostics.canonicalState}</div>
+                  <div>session: {voiceDiagnostics.recognitionSessionMode} (#{voiceDiagnostics.activeSessionId})</div>
+                  <div>ai: {voiceDiagnostics.aiProcessingStatus} | tts: {voiceDiagnostics.playbackStatus}</div>
+                  <div className="truncate">raw: {voiceDiagnostics.rawTranscript || '—'}</div>
+                  <div className="truncate">processed: {voiceDiagnostics.processedTranscript || '—'}</div>
+                  {voiceDiagnostics.lastError && (
+                    <div className="text-rose-300">error: {voiceDiagnostics.lastError}</div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -560,6 +636,26 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
               <div className="min-w-0">
                 <div className="text-xs font-black tracking-wide text-teal-200 flex items-center gap-1.5">
                   <span>{orbPhaseLabel}</span>
+                  {(voiceState === 'query_listening' || (isSpeaking && !isPaused)) && (
+                    <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                      {[0.35, 0.7, 1.0, 0.65, 0.4].map((h, i) => (
+                        <span
+                          key={i}
+                          className={`w-0.5 rounded-full transition-all duration-100 ${
+                            voiceState === 'query_listening'
+                              ? 'bg-rose-300'
+                              : 'bg-emerald-300 animate-pulse'
+                          }`}
+                          style={{
+                            height:
+                              voiceState === 'query_listening'
+                                ? `${Math.max(3, Math.round((audioLevel + 0.15) * h * 14))}px`
+                                : `${Math.round(h * 11)}px`,
+                          }}
+                        />
+                      ))}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-300 truncate">
                   {voiceState === 'query_listening' && interimText
@@ -699,20 +795,36 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
                     </button>
                   </>
                 ) : (
-                  <>
-                    <div className="flex items-center gap-2 text-xs font-black text-[#0D47A1]">
+                  <div className={pendingAction.payload?.isEmergency ? 'space-y-2.5 bg-rose-50 -m-3.5 p-3.5 rounded-2xl border-2 border-rose-500' : 'space-y-2.5'}>
+                    <div className={`flex items-center gap-2 text-xs font-black ${pendingAction.payload?.isEmergency ? 'text-rose-800' : 'text-[#0D47A1]'}`}>
                       {pendingAction.type === 'confirm_call' ? (
-                        <PhoneCall className="w-4 h-4 text-teal-600" />
+                        <PhoneCall className={`w-4 h-4 ${pendingAction.payload?.isEmergency ? 'text-rose-600 animate-pulse' : 'text-teal-600'}`} />
                       ) : pendingAction.type === 'confirm_open_website' ? (
                         <ExternalLink className="w-4 h-4 text-teal-600" />
                       ) : (
                         <MessageSquare className="w-4 h-4 text-teal-600" />
                       )}
-                      <span>Confirm Action: {pendingAction.label}</span>
+                      <span>{pendingAction.payload?.isEmergency ? pendingAction.label : `Confirm Action: ${pendingAction.label}`}</span>
                     </div>
 
-                    {(pendingAction.payload.messageBody || pendingAction.payload.url) && (
-                      <div className="p-2.5 rounded-xl bg-[#F4F9FD] border border-[#D7EBFB] text-xs text-[#26364A]">
+                    {(pendingAction.payload.messageBody ||
+                      pendingAction.payload.url ||
+                      pendingAction.payload.summary ||
+                      pendingAction.payload?.isEmergency) && (
+                      <div className="p-2.5 rounded-xl bg-white border border-[#D7EBFB] text-xs text-[#26364A] space-y-1">
+                        {pendingAction.payload?.isEmergency && (
+                          <p className="text-rose-800 font-semibold">
+                            Tap below to open your device dialer for 112. You must complete the call manually.
+                          </p>
+                        )}
+                        {pendingAction.payload.summary && (
+                          <p className="font-semibold">{pendingAction.payload.summary}</p>
+                        )}
+                        {pendingAction.payload.details?.body && (
+                          <p className="text-[11px] text-[#546E7A] whitespace-pre-wrap">
+                            {pendingAction.payload.details.body}
+                          </p>
+                        )}
                         {pendingAction.payload.messageBody && (
                           <p><strong>Message:</strong> "{pendingAction.payload.messageBody}"</p>
                         )}
@@ -726,13 +838,23 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
                     )}
 
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={confirmPendingAction}
-                        className="flex-1 py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs"
-                      >
-                        Confirm & Execute
-                      </button>
+                      {pendingAction.payload?.isEmergency ? (
+                        <button
+                          type="button"
+                          onClick={confirmPendingAction}
+                          className="flex-1 py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold text-center shadow-sm"
+                        >
+                          Call {pendingAction.payload.phone || '112'} Now
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={confirmPendingAction}
+                          className="flex-1 py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs"
+                        >
+                          Confirm & Execute
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={cancelPendingAction}
@@ -741,7 +863,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
                         Cancel
                       </button>
                     </div>
-                  </>
+                  </div>
                 )}
               </div>
             )}
@@ -792,8 +914,144 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
                 <div className="w-2 h-2 rounded-full bg-teal-500 animate-bounce" />
                 <div className="w-2 h-2 rounded-full bg-teal-500 animate-bounce delay-100" />
                 <div className="w-2 h-2 rounded-full bg-teal-500 animate-bounce delay-200" />
-                Sakhi is thinking...
+                Sakhi is planning & executing...
               </div>
+            )}
+
+            {/* Agentic Multi-Step Task Plan Progress */}
+            {activeTaskPlan && (
+              <div className="bg-white border border-ocean-200 rounded-2xl p-3 shadow-xs space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-ocean-900 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+                    {activeTaskPlan.goal}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-ocean-50 text-ocean-800 border border-ocean-200">
+                    {activeTaskPlan.phase.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {activeTaskPlan.steps.map(step => (
+                    <div key={step.id} className="flex items-center gap-2 text-[11px]">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          step.status === 'completed'
+                            ? 'bg-emerald-500'
+                            : step.status === 'failed'
+                            ? 'bg-rose-500'
+                            : step.status === 'awaiting_confirmation'
+                            ? 'bg-amber-500 animate-pulse'
+                            : step.status === 'in_progress'
+                            ? 'bg-teal-500 animate-pulse'
+                            : 'bg-slate-300'
+                        }`}
+                      />
+                      <span
+                        className={
+                          step.status === 'completed'
+                            ? 'text-midnight-800 font-medium'
+                            : step.status === 'failed'
+                            ? 'text-rose-700'
+                            : 'text-midnight-600'
+                        }
+                      >
+                        {step.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Selectable Doctor Appointment Option Cards */}
+            {appointmentOptions.length > 0 && (
+              <div className="space-y-2">
+                {appointmentOptions.map(opt => (
+                  <div
+                    key={`${opt.doctorId}-${opt.date}-${opt.timeSlot}`}
+                    className="bg-white border border-teal-200 rounded-2xl p-3 shadow-xs flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-midnight-950">
+                        Option {opt.optionNumber}: {opt.doctorName}
+                      </p>
+                      <p className="text-[11px] text-teal-700 font-semibold">
+                        {opt.specialization} • {opt.clinicName}
+                      </p>
+                      <p className="text-[11px] text-midnight-600">
+                        {opt.date} at {opt.timeSlot}
+                        {opt.consultationFee !== null ? ` • ₹${opt.consultationFee}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => selectAppointmentOption(opt)}
+                      className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-[11px] shrink-0"
+                    >
+                      Select
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Verified Booking Confirmation Card */}
+            {confirmedBooking && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-900 flex items-center gap-1.5">
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    Appointment Verified & Booked
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearBookingConfirmation}
+                    className="text-[10px] font-semibold text-emerald-800 hover:underline"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <p className="text-emerald-950 font-medium">{confirmedBooking.message}</p>
+                {confirmedBooking.bookingReference && (
+                  <div className="bg-white border border-emerald-200 rounded-xl px-2.5 py-1.5 font-mono text-[11px] text-midnight-950">
+                    Ref: <strong>{confirmedBooking.bookingReference}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Sakhi Smart Healthcare Discovery: Location Acquisition */}
+            {(showLocationPrompt || isChangingLocation) && (
+              <LocationAcquisitionCard
+                specialty={locationPromptMeta?.specialty || discoveryResult?.specialty}
+                symptoms={locationPromptMeta?.symptoms}
+                isLoading={isDiscoveryLoading}
+                error={discoveryError}
+                onUseGeolocation={async (mode) => {
+                  await submitDiscoveryGeolocation(mode);
+                  setIsChangingLocation(false);
+                }}
+                onSubmitManualLocation={async (query, mode) => {
+                  await submitDiscoveryManualLocation(query, mode);
+                  setIsChangingLocation(false);
+                }}
+                onDismiss={() => {
+                  setIsChangingLocation(false);
+                  clearDiscovery();
+                }}
+              />
+            )}
+
+            {/* Sakhi Smart Healthcare Discovery: Clinic Recommendations & Comparison */}
+            {discoveryResult && !showLocationPrompt && !isChangingLocation && (
+              <ClinicComparisonView
+                result={discoveryResult}
+                isLoading={isDiscoveryLoading}
+                onChangeTravelMode={changeDiscoveryTravelMode}
+                onSelectBooking={openBookingForClinic}
+                onChangeLocation={() => setIsChangingLocation(true)}
+              />
             )}
             <div ref={messagesEndRef} />
           </div>
@@ -836,6 +1094,13 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
               </>
             ) : (
               <>
+                <button
+                  type="button"
+                  onClick={() => handleSendClick('I want to book a doctor appointment')}
+                  className="shrink-0 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium"
+                >
+                  🩺 Find a doctor
+                </button>
                 <button
                   type="button"
                   onClick={() => handleSendClick('Explain my latest medical report')}
@@ -1092,6 +1357,12 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
           </div>
         </div>
       )}
+
+      <DiscoveryBookingModal
+        clinic={selectedBookingClinic}
+        defaultSymptoms={locationPromptMeta?.symptoms}
+        onClose={closeBookingModal}
+      />
     </div>
   );
 };

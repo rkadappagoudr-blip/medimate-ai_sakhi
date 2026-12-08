@@ -146,8 +146,13 @@ const HEALTHCARE_SIGNALS = [
   'diet', 'nutrition', 'food', 'eat', 'eaten', 'eating', 'meal', 'appetite', 'water', 'hydrate', 'hydration', 'dehydrated',
   'vitamin', 'protein', 'iron', 'calcium', 'exercise', 'walk', 'yoga', 'sleep', 'insomnia',
   'anxious', 'anxiety', 'stress', 'stressed', 'sad', 'depressed', 'depression', 'worried', 'scared', 'panic', 'mental', 'overwhelmed', 'lonely',
-  // MediMate healthcare portal features
+  // MediMate healthcare portal features & smart clinic discovery
   'appointment', 'appointments', 'consult', 'consultation', 'guardian', 'caregiver', 'vitals', 'medimate',
+  'reminder', 'reminders', 'remind me', 'schedule', 'calendar', 'reschedule', 'open dashboard', 'open profile',
+  'open settings', 'settings page', 'open documents', 'open sakhi', 'draft email', 'medical research', 'summarize',
+  'dermatologist', 'dentist', 'ophthalmologist', 'cardiologist', 'orthopedic', 'orthopaedic', 'ent',
+  'psychiatrist', 'psychologist', 'pediatrician', 'gynecologist', 'gastroenterologist',
+  'skin', 'acne', 'pimples', 'vision', 'pincode', 'pin code', 'locality', 'book appointment', 'book a doctor', 'book doctor', 'book clinic', 'book a specialist', 'nearby',
 ];
 
 /**
@@ -158,6 +163,8 @@ export function classifyMessageDomain(
   context?: {
     hasActiveReport?: boolean;
     hasActiveConsultation?: boolean;
+    hasActiveDiscovery?: boolean;
+    hasActiveTask?: boolean;
     history?: Array<{ sender: string; text: string }>;
   }
 ): DomainClassification {
@@ -232,7 +239,13 @@ export function classifyMessageDomain(
     };
   }
 
-  // 6. Contextual Follow-Ups during an active Medical Report, Consultation, or Medical History
+  // 6. Contextual Follow-Ups during an active Medical Report, Consultation, Discovery, Task, or Medical History
+  if ((context?.hasActiveDiscovery || context?.hasActiveTask) && (/\b\d{6}\b/.test(q) || q.split(/\s+/).length <= 12)) {
+    return {
+      category: 'MEDICAL_HEALTHCARE',
+      reason: context?.hasActiveTask ? 'active_agent_task_followup' : 'active_discovery_followup',
+    };
+  }
   const hasRecentHistory = Boolean(context?.history && context.history.length > 0);
   if (context?.hasActiveReport || context?.hasActiveConsultation || hasRecentHistory) {
     const looksLikeFollowUp =

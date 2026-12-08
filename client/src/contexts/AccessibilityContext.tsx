@@ -186,7 +186,8 @@ export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const utteranceId = ++activeUtteranceIdRef.current;
-    if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+    const wasBusy = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+    if (wasBusy) {
       window.speechSynthesis.cancel();
     }
     setIsPaused(false);
@@ -239,7 +240,17 @@ export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
 
-    window.speechSynthesis.speak(utterance);
+    const startSpeech = () => {
+      if (utteranceId !== activeUtteranceIdRef.current) return;
+      window.speechSynthesis.speak(utterance);
+    };
+
+    // Short yield after cancel() avoids Chromium dropping onstart/onend on rapid sequential speech
+    if (wasBusy) {
+      setTimeout(startSpeech, 40);
+    } else {
+      startSpeech();
+    }
   }, [preferences.preferredLanguage, isVoiceMuted, availableVoices, femaleVoice, speechRate]);
 
   const pauseSpeaking = () => {

@@ -9,6 +9,15 @@ import {
   getGeminiModel,
   SakhiReportContext,
 } from '../services/ai.js';
+import {
+  loadOrCreateSakhiSession,
+  persistSakhiTurn,
+  resetSakhiSession,
+  getUserMemories,
+  saveUserMemoryWithConsent,
+  deleteUserMemory,
+  getAuditLogsForUser,
+} from '../services/agent/auditAndMemoryService.js';
 import { transcribeAudioWithGemini } from '../services/speech.js';
 import { queryOne } from '../db/helpers.js';
 import { getUploadDir } from '../config/env.js';
@@ -121,34 +130,84 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
     ];
     const hasEmergency = urgentKeywords.some(kw => message.toLowerCase().includes(kw));
 
+    // Hydrate persisted session context when authenticated user didn't pass explicit history/taskState
+    const persistedSession = req.user?.userId
+      ? loadOrCreateSakhiSession(req.user.userId, context?.sessionId)
+      : null;
+
     let agentResult = await handleSakhiAgent(message, {
       userId: req.user?.userId,
       activeRole: req.user?.activeRole,
       patientName: user?.full_name,
       language: language || 'en',
       page: context?.page,
-      history: Array.isArray(context?.history) ? context.history : undefined,
+      history:
+        Array.isArray(context?.history) && context.history.length > 0
+          ? context.history
+          : persistedSession?.messages.slice(-8).map(m => ({ sender: m.sender, text: m.text })),
       report: reportContext,
       consultation: context?.consultation,
       deviceContacts: Array.isArray(context?.deviceContacts) ? context.deviceContacts : undefined,
-      sessionMemory: context?.sessionMemory,
+      sessionMemory: { ...(persistedSession?.sessionMemory || {}), ...(context?.sessionMemory || {}) },
+      discoveryState:
+        context?.discoveryState ||
+        context?.sessionMemory?.discoveryState ||
+        persistedSession?.sessionMemory?.discoveryState,
+      taskState:
+        context?.taskState ||
+        context?.sessionMemory?.taskState ||
+        persistedSession?.taskState,
+      discoveryLocation: context?.discoveryLocation,
     });
 
-    if (hasEmergency && !agentResult.reply.includes('112')) {
+    if (hasEmergency) {
+      const updatedReply = agentResult.reply.includes('112')
+        ? agentResult.reply
+        : `⚠️ **EMERGENCY NOTICE**: If you or someone with you is experiencing severe symptoms like chest pain, severe breathing difficulty, or unconsciousness, please call **112** (Emergency in India) or visit the nearest emergency room immediately!\n\n` +
+          agentResult.reply;
       agentResult = {
         ...agentResult,
-        reply:
-          `⚠️ **EMERGENCY NOTICE**: If you or someone with you is experiencing severe symptoms like chest pain, severe breathing difficulty, or unconsciousness, please call **112** (Emergency in India) or visit the nearest emergency room immediately!\n\n` +
-          agentResult.reply,
+        reply: updatedReply,
+        memoryPatch: {
+          ...agentResult.memoryPatch,
+          discoveryState: {
+            ...(agentResult.memoryPatch?.discoveryState || {}),
+            stage: 'emergency',
+            emergencyDetected: true,
+          },
+        },
       };
+    }
+
+    // Persist turn & updated session state for authenticated users
+    if (req.user?.userId && persistedSession) {
+      const updatedSessionMemory = {
+        ...(persistedSession.sessionMemory || {}),
+        ...(context?.sessionMemory || {}),
+        ...(agentResult.memoryPatch || {}),
+      };
+      persistSakhiTurn({
+        sessionId: persistedSession.id,
+        userId: req.user.userId,
+        userMessage: message.trim(),
+        sakhiReply: agentResult.reply,
+        taskState: agentResult.taskState || agentResult.memoryPatch?.taskState || persistedSession.taskState,
+        sessionMemory: updatedSessionMemory,
+        taskPlan: agentResult.taskPlan,
+        toolsUsed: agentResult.toolsUsed,
+      });
     }
 
     res.json({
       success: true,
       data: {
+        sessionId: persistedSession?.id,
         reply: agentResult.reply,
         actions: agentResult.actions,
         memoryPatch: agentResult.memoryPatch,
+        discoveryState: agentResult.memoryPatch?.discoveryState,
+        taskState: agentResult.taskState || agentResult.memoryPatch?.taskState,
+        taskPlan: agentResult.taskPlan,
         toolsUsed: agentResult.toolsUsed,
         domainCategory: agentResult.domainCategory,
         domainReason: agentResult.domainReason,
@@ -228,6 +287,52 @@ router.get('/status', (_req: Request, res: Response): void => {
       hasCustomKey: hasGeminiKey,
     },
   });
+});
+
+// Load persisted conversation session, task state & user memory (authenticated)
+router.get('/session', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const session = loadOrCreateSakhiSession(req.user!.userId, String(req.query.sessionId || '') || undefined);
+    const memories = getUserMemories(req.user!.userId);
+    res.json({ success: true, data: { ...session, memories } });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to load Sakhi session' });
+  }
+});
+
+// Start a fresh persisted session
+router.post('/session/reset', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const session = resetSakhiSession(req.user!.userId);
+    res.json({ success: true, data: session });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to reset Sakhi session' });
+  }
+});
+
+// Manage consent-based user memory
+router.get('/memory', authenticateToken, (req: Request, res: Response): void => {
+  res.json({ success: true, data: getUserMemories(req.user!.userId) });
+});
+
+router.post('/memory', authenticateToken, (req: Request, res: Response): void => {
+  const { key, value, consentGranted } = req.body || {};
+  const result = saveUserMemoryWithConsent(req.user!.userId, String(key || ''), String(value || ''), Boolean(consentGranted));
+  if (!result.ok) {
+    res.status(400).json({ success: false, error: result.error });
+    return;
+  }
+  res.status(201).json({ success: true, data: getUserMemories(req.user!.userId) });
+});
+
+router.delete('/memory/:key', authenticateToken, (req: Request, res: Response): void => {
+  const ok = deleteUserMemory(req.user!.userId, req.params.key);
+  res.json({ success: ok });
+});
+
+// Retrieve agent action audit logs for user verification
+router.get('/audit-logs', authenticateToken, (req: Request, res: Response): void => {
+  res.json({ success: true, data: getAuditLogsForUser(req.user!.userId, 25) });
 });
 
 export default router;

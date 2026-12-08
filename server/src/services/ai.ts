@@ -17,6 +17,18 @@ import {
   STRICT_MEDICAL_REJECTION,
   CLARIFICATION_RESPONSE,
 } from './domainGuard.js';
+import type {
+  AgentTaskPlan,
+  AgentTaskState,
+  PatientRequirementState,
+  TravelMode,
+} from '../../../shared/types.js';
+import {
+  analyzePatientRequirement,
+  hasDiscoveryBookingIntent,
+  runSmartClinicDiscovery,
+} from './discovery/index.js';
+import { runAgenticOrchestrator } from './agent/agentOrchestrator.js';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
 
@@ -597,6 +609,16 @@ export interface SakhiChatContext {
   consultation?: SakhiConsultationContext;
   deviceContacts?: Array<{ name: string; phone: string; relation?: string }>;
   sessionMemory?: ToolExecutionContext['sessionMemory'];
+  discoveryState?: PatientRequirementState;
+  taskState?: AgentTaskState;
+  discoveryLocation?: {
+    source: 'geolocation' | 'manual';
+    consentGranted?: boolean;
+    lat?: number;
+    lng?: number;
+    manualQuery?: string;
+    travelMode?: TravelMode;
+  };
 }
 
 export interface SakhiAgentResult {
@@ -606,6 +628,8 @@ export interface SakhiAgentResult {
   toolsUsed: string[];
   domainCategory: DomainCategory;
   domainReason: string;
+  taskPlan?: AgentTaskPlan;
+  taskState?: AgentTaskState;
 }
 
 /**
@@ -615,10 +639,26 @@ export async function handleSakhiAgent(
   message: string,
   context?: SakhiChatContext
 ): Promise<SakhiAgentResult> {
+  const activeDiscoveryState =
+    context?.discoveryState || (context?.sessionMemory as any)?.discoveryState;
+  const activeTaskState: AgentTaskState | undefined =
+    context?.taskState || (context?.sessionMemory as any)?.taskState;
+  const isDiscoveryInProgress = Boolean(
+    activeDiscoveryState &&
+      (activeDiscoveryState.stage === 'analyzing_symptoms' ||
+        activeDiscoveryState.stage === 'awaiting_location')
+  );
+  const isTaskInProgress = Boolean(
+    activeTaskState &&
+      (activeTaskState.workflow !== 'idle' || activeTaskState.pendingConfirmation)
+  );
+
   // Application-level Domain Classification & Prompt-Injection Defense (runs BEFORE any LLM/tool call)
   const classification = classifyMessageDomain(message, {
     hasActiveReport: Boolean(context?.report),
     hasActiveConsultation: Boolean(context?.consultation),
+    hasActiveDiscovery: isDiscoveryInProgress || Boolean(context?.discoveryLocation),
+    hasActiveTask: isTaskInProgress,
     history: context?.history,
   });
 
@@ -637,6 +677,234 @@ export async function handleSakhiAgent(
       domainCategory: classification.category,
       domainReason: classification.reason,
     };
+  }
+
+  // Autonomous Multi-Step Agentic Orchestrator (Bookings, Cancel/Reschedule, Schedules, Reminders, Prep, Search)
+  if (!context?.discoveryLocation) {
+    const toolCtx: ToolExecutionContext = {
+      userId: context?.userId,
+      activeRole: context?.activeRole,
+      deviceContacts: context?.deviceContacts,
+      sessionMemory: context?.sessionMemory,
+    };
+    const agentOut = await runAgenticOrchestrator({
+      message,
+      taskState: activeTaskState,
+      toolCtx,
+    });
+    if (agentOut && agentOut.handled) {
+      return {
+        reply: agentOut.reply,
+        actions: agentOut.actions,
+        memoryPatch: {
+          ...agentOut.memoryPatch,
+          taskState: agentOut.taskState,
+          ...(agentOut.taskState.workflow === 'direct_booking' ? { discoveryState: { stage: 'idle' } } : {}),
+        },
+        toolsUsed: agentOut.toolsUsed,
+        domainCategory: classification.category,
+        domainReason: 'agentic_task_orchestrator',
+        taskPlan: agentOut.taskPlan,
+        taskState: agentOut.taskState,
+      };
+    }
+  }
+
+  // Smart Healthcare Discovery, Clinic Finder & Appointment Workflow
+  if (context?.discoveryLocation) {
+    const searchOutcome = await runSmartClinicDiscovery({
+      symptoms: activeDiscoveryState?.symptoms || message,
+      specialty: activeDiscoveryState?.identifiedSpecialty,
+      locationSource: context.discoveryLocation.source,
+      consentGranted: context.discoveryLocation.consentGranted,
+      lat: context.discoveryLocation.lat,
+      lng: context.discoveryLocation.lng,
+      manualQuery: context.discoveryLocation.manualQuery,
+      travelMode: context.discoveryLocation.travelMode || 'driving',
+    });
+
+    if (!searchOutcome.ok) {
+      if (searchOutcome.emergency?.isEmergency) {
+        return {
+          reply: searchOutcome.emergency.message,
+          actions: [],
+          memoryPatch: { discoveryState: { ...activeDiscoveryState, stage: 'emergency', emergencyDetected: true } },
+          toolsUsed: ['emergency_symptom_checker'],
+          domainCategory: classification.category,
+          domainReason: 'emergency_detected',
+        };
+      }
+      return {
+        reply:
+          searchOutcome.error ||
+          'I could not resolve that location. Please try another area, city, or 6-digit PIN code.',
+        actions: [
+          {
+            type: 'request_location_choice',
+            label: 'Select Location',
+            payload: {
+              specialty: activeDiscoveryState?.identifiedSpecialty || 'General Physician',
+              symptoms: activeDiscoveryState?.symptoms || '',
+            },
+          },
+        ],
+        memoryPatch: { discoveryState: { ...activeDiscoveryState, stage: 'awaiting_location' } },
+        toolsUsed: ['location_search_service'],
+        domainCategory: classification.category,
+        domainReason: 'discovery_location_error',
+      };
+    }
+
+    const resData = searchOutcome.result!;
+    const nextState: PatientRequirementState = {
+      ...activeDiscoveryState,
+      stage: 'showing_results',
+      location: resData.location,
+      identifiedSpecialty: resData.specialty,
+    };
+
+    const replyMsg =
+      resData.clinics.length === 0
+        ? `I searched near **${resData.location.label}** for **${resData.specialty}** clinics, but no matching facilities were found in this radius. Try entering a nearby major locality or city.`
+        : `I found **${resData.clinics.length}** healthcare facility option(s) near **${resData.location.label}** for **${resData.specialty}** navigation. Below are the **Best Overall**, **Most Affordable**, and **Nearest** options with live status, road travel times, and fees.`;
+
+    return {
+      reply: replyMsg,
+      actions: [
+        {
+          type: 'show_clinic_discovery',
+          label: 'Nearby Clinic Comparison',
+          payload: resData,
+        },
+      ],
+      memoryPatch: { discoveryState: nextState },
+      toolsUsed: ['smart_clinic_discovery'],
+      domainCategory: classification.category,
+      domainReason: 'smart_clinic_discovery',
+    };
+  }
+
+  // Exit discovery gracefully if user cancels mid-flow
+  if (isDiscoveryInProgress && /^(cancel|stop\s+booking|nevermind|never\s+mind|exit)$/i.test(message.trim())) {
+    return {
+      reply: 'Okay, I have cancelled the clinic finder. Let me know anytime if you want to look up a doctor again.',
+      actions: [],
+      memoryPatch: { discoveryState: { stage: 'idle' } },
+      toolsUsed: [],
+      domainCategory: classification.category,
+      domainReason: 'discovery_cancelled',
+    };
+  }
+
+  // Avoid hijacking explicit assistant commands (navigation, reminders, schedules, show appointments)
+  const isExplicitAssistantCommand =
+    /\b(show|check|list|view|my)\s+(upcoming\s+|previous\s+)?(appointments?|reminders?|medications?|medicines?|schedule)\b/i.test(message) ||
+    /\b(?:open|navigate\s+to|go\s+to)\s+(?:the\s+|my\s+)?(dashboard|home|profile|settings|documents|medical reports|reports|medications|medicines|appointments|consult|diet|guardians|sakhi)\b/i.test(message) ||
+    /\b(remind\s+me|create\s+a\s+reminder|delete\s+.*reminder|what\s+are\s+my\s+active)\b/i.test(message);
+
+  if (!isExplicitAssistantCommand && (hasDiscoveryBookingIntent(message) || isDiscoveryInProgress)) {
+    const reqAnalysis = analyzePatientRequirement(message, activeDiscoveryState);
+
+    if (reqAnalysis.nextStep === 'emergency_stop') {
+      return {
+        reply: reqAnalysis.replyMessage,
+        actions: [],
+        memoryPatch: { discoveryState: reqAnalysis.state },
+        toolsUsed: ['emergency_symptom_checker'],
+        domainCategory: classification.category,
+        domainReason: 'emergency_detected',
+      };
+    }
+
+    if (reqAnalysis.nextStep === 'ask_followup') {
+      return {
+        reply: reqAnalysis.replyMessage,
+        actions: [],
+        memoryPatch: { discoveryState: reqAnalysis.state },
+        toolsUsed: ['patient_requirement_analyzer'],
+        domainCategory: classification.category,
+        domainReason: 'discovery_requirement_followup',
+      };
+    }
+
+    if (reqAnalysis.nextStep === 'request_location') {
+      return {
+        reply: reqAnalysis.replyMessage,
+        actions: [
+          {
+            type: 'request_location_choice',
+            label: 'Choose Location',
+            payload: {
+              specialty: reqAnalysis.state.identifiedSpecialty || 'General Physician',
+              symptoms: reqAnalysis.state.symptoms || '',
+            },
+          },
+        ],
+        memoryPatch: { discoveryState: reqAnalysis.state },
+        toolsUsed: ['patient_requirement_analyzer', 'medical_specialty_classifier'],
+        domainCategory: classification.category,
+        domainReason: 'discovery_awaiting_location',
+      };
+    }
+
+    if (reqAnalysis.nextStep === 'ready_for_search' && reqAnalysis.explicitLocationQuery) {
+      const searchOutcome = await runSmartClinicDiscovery({
+        symptoms: reqAnalysis.state.symptoms || message,
+        specialty: reqAnalysis.state.identifiedSpecialty,
+        locationSource: 'manual',
+        manualQuery: reqAnalysis.explicitLocationQuery,
+        travelMode: 'driving',
+      });
+
+      if (!searchOutcome.ok) {
+        return {
+          reply:
+            searchOutcome.error ||
+            `I couldn't find "${reqAnalysis.explicitLocationQuery}". Please share your current location or enter another area, city, or PIN code below.`,
+          actions: [
+            {
+              type: 'request_location_choice',
+              label: 'Choose Location',
+              payload: {
+                specialty: reqAnalysis.state.identifiedSpecialty || 'General Physician',
+                symptoms: reqAnalysis.state.symptoms || '',
+              },
+            },
+          ],
+          memoryPatch: { discoveryState: { ...reqAnalysis.state, stage: 'awaiting_location' } },
+          toolsUsed: ['location_search_service'],
+          domainCategory: classification.category,
+          domainReason: 'discovery_location_retry',
+        };
+      }
+
+      const resData = searchOutcome.result!;
+      const nextState: PatientRequirementState = {
+        ...reqAnalysis.state,
+        stage: 'showing_results',
+        location: resData.location,
+      };
+
+      const replyMsg =
+        resData.clinics.length === 0
+          ? `I searched near **${resData.location.label}** for **${resData.specialty}** clinics, but no matching facilities were found nearby. Try another locality or PIN code.`
+          : `Based on your concern, I searched for **${resData.specialty}** options near **${resData.location.label}** and found **${resData.clinics.length}** clinic(s). Here are the **Best Overall**, **Most Affordable**, and **Nearest** options.`;
+
+      return {
+        reply: replyMsg,
+        actions: [
+          {
+            type: 'show_clinic_discovery',
+            label: 'Nearby Clinic Comparison',
+            payload: resData,
+          },
+        ],
+        memoryPatch: { discoveryState: nextState },
+        toolsUsed: ['smart_clinic_discovery'],
+        domainCategory: classification.category,
+        domainReason: 'smart_clinic_discovery',
+      };
+    }
   }
 
   const actions: ClientActionInstruction[] = [];
@@ -730,9 +998,10 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
 6. If any urgent/red-flag symptoms are described (chest pain, trouble breathing, stroke signs, severe bleeding, fainting), clearly advise calling 112 or visiting an emergency room immediately.`;
     }
 
-    contextPrompt += `\n\nCONVERSATIONAL BEHAVIOR:
+    contextPrompt += `\n\nCONVERSATIONAL BEHAVIOR & VERIFICATION:
 - Keep voice-friendly responses concise, warm, and natural.
-- Maintain multi-turn continuity across conversation history without repeating introductory greetings.`;
+- Maintain multi-turn continuity across conversation history without repeating introductory greetings.
+- NEVER claim an appointment, reminder, or deletion succeeded unless the executed tool result returned ok:true / booked:true / status:'deleted'. If a tool failed or requires confirmation, report that honestly.`;
 
     // Build genuine multi-turn Gemini contents array
     const contents: GeminiContent[] = [];
@@ -791,14 +1060,16 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
     };
 
     const shouldEnableTools =
-      /\b(call|dial|phone|sms|text|message|whatsapp|remind|reminder|open|navigate|go\s+to|website|search|google|appointment|schedule|visit|booking|report|lab|test|blood|ecg|scan|xray|x-ray|delete|cancel|remove|him|her|them|that\s+(one|report|contact|reminder)|previous)\b/i.test(
+      /\b(call|dial|phone|sms|text|message|whatsapp|remind|reminder|open|navigate|go\s+to|website|search|google|appointment|schedule|visit|booking|book|earliest|reschedule|report|lab|test|blood|ecg|scan|xray|x-ray|medication|medicine|pills|tablets|profile|allerg|hospital|emergency|ambulance|notification|email|research|delete|cancel|remove|him|her|them|that\s+(one|report|contact|reminder)|previous)\b/i.test(
         message
       );
 
-    // Execute Gemini agent loop with function calling (up to 3 tool rounds)
-    for (let round = 0; round < 3; round++) {
+    // Execute Gemini agent loop with function calling (up to 5 verified tool rounds)
+    const executedSignatures = new Set<string>();
+    const MAX_TOOL_ROUNDS = 5;
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const parts = await callGeminiRaw(contents, contextPrompt, {
-        temperature: 0.55,
+        temperature: 0.45,
         enableTools: shouldEnableTools || round > 0,
         maxOutputTokens: 768,
         timeoutMs: 10000,
@@ -827,10 +1098,22 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
       // Append model turn containing functionCall(s)
       contents.push({ role: 'model', parts });
 
-      // Execute each allowlisted tool cleanly
+      // Execute each allowlisted tool cleanly with duplicate-execution protection
       const fnResponseParts: GeminiPart[] = [];
       for (const part of functionCalls) {
         const fc = part.functionCall!;
+        const sig = `${fc.name}:${JSON.stringify(fc.args || {})}`;
+        if (executedSignatures.has(sig)) {
+          fnResponseParts.push({
+            functionResponse: {
+              name: fc.name,
+              response: { result: { skipped: true, reason: 'Duplicate tool call already executed in this turn.' } },
+            },
+          });
+          continue;
+        }
+        executedSignatures.add(sig);
+
         toolsUsed.push(fc.name);
         const toolResult = await executeRegisteredTool(fc.name, fc.args || {}, toolCtx);
 
@@ -948,14 +1231,16 @@ async function runOfflineToolFallback(
     };
   }
 
-  // Open app page
-  const appMatch = lower.match(/\bopen\s+(?:my\s+)?(dashboard|home|profile|documents|medical reports|reports|medications|medicines|appointments|consult doctor|consult|diet|guardians)\b/);
+  // Open / Navigate to app page
+  const appMatch = lower.match(
+    /\b(?:open|navigate\s+to|go\s+to|show)\s+(?:the\s+|my\s+)?(dashboard|home|profile|settings|documents|medical reports|saved reports|reports|medications|medicines|appointments|consult doctor|consult|diet|guardians|sakhi)\b/
+  );
   if (appMatch) {
     const out = await executeRegisteredTool('open_application_page', { pageKey: appMatch[1] }, toolCtx);
     return {
       reply: out.ok ? `Opening ${out.result.label}.` : out.result.error || 'Unable to open page.',
       actions: out.clientAction ? [out.clientAction] : [],
-      memoryPatch: out.memoryPatch || {},
+      memoryPatch: { ...(out.memoryPatch || {}), discoveryState: { stage: 'idle' } },
       toolsUsed: [out.toolName],
     };
   }
@@ -967,6 +1252,85 @@ async function runOfflineToolFallback(
     return {
       reply: out.ok ? `Opening ${out.result.url}.` : out.result.error || 'Website blocked.',
       actions: out.clientAction ? [out.clientAction] : [],
+      memoryPatch: out.memoryPatch || {},
+      toolsUsed: [out.toolName],
+    };
+  }
+
+  // List medications
+  if (/\b(my\s+|show\s+|list\s+|what\s+are\s+my\s+)?(active\s+)?(medications|medicines|pills|tablets)\b/i.test(lower)) {
+    const out = await executeRegisteredTool('get_medications', { activeOnly: true }, toolCtx);
+    if (!out.ok) {
+      return {
+        reply: out.result.error || 'Could not retrieve your medications.',
+        actions: [],
+        memoryPatch: {},
+        toolsUsed: [out.toolName],
+      };
+    }
+    const meds: any[] = out.result.medications || [];
+    const reply =
+      meds.length === 0
+        ? 'You currently have no active medications listed in MediMate. You can add them under the Medicines page.'
+        : `You have ${meds.length} active medication(s): ${meds
+            .map(m => `${m.name} (${m.dosage}, ${m.frequency})`)
+            .join('; ')}.`;
+    return {
+      reply,
+      actions: [],
+      memoryPatch: out.memoryPatch || {},
+      toolsUsed: [out.toolName],
+    };
+  }
+
+  // List reminders
+  if (/\b(show|list|check|what\s+are)\s+(my\s+)?reminders\b/i.test(lower)) {
+    const out = await executeRegisteredTool('get_reminders', { status: 'pending' }, toolCtx);
+    if (!out.ok) {
+      return {
+        reply: out.result.error || 'Could not retrieve your reminders.',
+        actions: [],
+        memoryPatch: {},
+        toolsUsed: [out.toolName],
+      };
+    }
+    const rems: any[] = out.result.reminders || [];
+    const reply =
+      rems.length === 0
+        ? 'You have no pending reminders right now. Tell me "Remind me to..." anytime to schedule one.'
+        : `You have ${rems.length} pending reminder(s): ${rems
+            .map(r => `"${r.title}" at ${new Date(r.remindAt).toLocaleString()}`)
+            .join('; ')}.`;
+    return {
+      reply,
+      actions: [],
+      memoryPatch: out.memoryPatch || {},
+      toolsUsed: [out.toolName],
+    };
+  }
+
+  // Show appointments
+  if (/\b(show|check|list|view|get)\s+(my\s+)?(upcoming\s+|previous\s+)?appointments?\b/i.test(lower)) {
+    const filter = lower.includes('upcoming') ? 'upcoming' : lower.includes('previous') ? 'previous' : 'all';
+    const out = await executeRegisteredTool('get_appointments', { filter }, toolCtx);
+    if (!out.ok) {
+      return {
+        reply: out.result.error || 'Could not retrieve your appointments.',
+        actions: [],
+        memoryPatch: {},
+        toolsUsed: [out.toolName],
+      };
+    }
+    const appts: any[] = out.result.appointments || [];
+    const reply =
+      appts.length === 0
+        ? 'You do not have any appointments matching that filter yet.'
+        : `Here are your recent appointments: ${appts
+            .map(a => `${a.doctorName} on ${a.date} at ${a.timeSlot} (${a.status})`)
+            .join('; ')}.`;
+    return {
+      reply,
+      actions: [],
       memoryPatch: out.memoryPatch || {},
       toolsUsed: [out.toolName],
     };

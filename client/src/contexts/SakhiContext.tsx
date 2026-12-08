@@ -10,6 +10,7 @@ import {
   SakhiInteractionMode,
   TranscriptAuditInfo,
 } from '../hooks/useSakhiVoice';
+import type { CanonicalVoiceState, VoiceDiagnosticSnapshot } from '../services/voiceStateManager';
 import {
   launchPhoneDialer,
   launchSmsComposer,
@@ -19,6 +20,15 @@ import {
   cancelScheduledReminder,
   importDeviceContactsIfSupported,
 } from '../services/platformActions';
+import type {
+  AgentTaskPlan,
+  AgentTaskState,
+  AppointmentOptionCard,
+  DiscoveredClinic,
+  DiscoverySearchResult,
+  PatientRequirementState,
+  TravelMode,
+} from '../../../shared/types';
 
 export interface SakhiMessage {
   id: string;
@@ -80,6 +90,7 @@ export interface PendingAssistantAction {
     | 'confirm_sms'
     | 'confirm_message'
     | 'confirm_open_website'
+    | 'confirm_agent_action'
     | 'disambiguate_contact';
   label: string;
   payload: Record<string, any>;
@@ -90,6 +101,8 @@ interface SessionMemory {
   lastReferencedReport?: { reportId: string; reportName: string; reportDate?: string };
   lastReferencedAppointment?: { id: string; doctorName?: string; date: string; timeSlot: string; status: string };
   lastReferencedReminder?: { id: string; title: string; remindAt: string };
+  discoveryState?: PatientRequirementState;
+  taskState?: AgentTaskState;
 }
 
 interface SakhiContextValue {
@@ -123,8 +136,29 @@ interface SakhiContextValue {
   deleteReminderById: (id: string) => Promise<void>;
   activeReminderAlert: ReminderItem | null;
   dismissReminderAlert: () => void;
+  // Smart Healthcare Discovery & Appointment Booking
+  showLocationPrompt: boolean;
+  locationPromptMeta: { specialty?: string; symptoms?: string } | null;
+  discoveryResult: DiscoverySearchResult | null;
+  isDiscoveryLoading: boolean;
+  discoveryError: string | null;
+  selectedBookingClinic: DiscoveredClinic | null;
+  submitDiscoveryGeolocation: (travelMode?: TravelMode) => Promise<void>;
+  submitDiscoveryManualLocation: (query: string, travelMode?: TravelMode) => Promise<void>;
+  changeDiscoveryTravelMode: (travelMode: TravelMode) => Promise<void>;
+  clearDiscovery: () => void;
+  openBookingForClinic: (clinic: DiscoveredClinic) => void;
+  closeBookingModal: () => void;
+  // Autonomous Agentic Plans, Options & Confirmations
+  activeTaskPlan: AgentTaskPlan | null;
+  appointmentOptions: AppointmentOptionCard[];
+  confirmedBooking: any | null;
+  selectAppointmentOption: (option: AppointmentOptionCard) => Promise<void>;
+  clearBookingConfirmation: () => void;
   // Voice engine state & controls
+  canonicalVoiceState: CanonicalVoiceState;
   voiceState: SakhiVoiceState;
+  voiceDiagnostics: VoiceDiagnosticSnapshot;
   interactionMode: SakhiInteractionMode;
   updateInteractionMode: (mode: SakhiInteractionMode) => void;
   isContinuousMode: boolean;
@@ -171,12 +205,25 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeReminderAlert, setActiveReminderAlert] = useState<ReminderItem | null>(null);
   const [lastTranscriptAudit, setLastTranscriptAudit] = useState<TranscriptAuditInfo | null>(null);
 
+  const [showLocationPrompt, setShowLocationPrompt] = useState(false);
+  const [locationPromptMeta, setLocationPromptMeta] = useState<{ specialty?: string; symptoms?: string } | null>(null);
+  const [discoveryResult, setDiscoveryResult] = useState<DiscoverySearchResult | null>(null);
+  const [isDiscoveryLoading, setIsDiscoveryLoading] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [selectedBookingClinic, setSelectedBookingClinic] = useState<DiscoveredClinic | null>(null);
+
+  const [activeTaskPlan, setActiveTaskPlan] = useState<AgentTaskPlan | null>(null);
+  const [appointmentOptions, setAppointmentOptions] = useState<AppointmentOptionCard[]>([]);
+  const [confirmedBooking, setConfirmedBooking] = useState<any | null>(null);
+  const persistedSessionIdRef = useRef<string | undefined>(undefined);
+
   const messagesRef = useRef<SakhiMessage[]>(messages);
   const activeContextRef = useRef<SakhiActiveContext>(activeContext);
   const pendingActionRef = useRef<PendingAssistantAction | null>(pendingAction);
   const sessionMemoryRef = useRef<SessionMemory>({});
   const deviceContactsCacheRef = useRef<Array<{ name: string; phone: string; relation?: string }>>([]);
   const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const activeChatSeqRef = useRef<number>(0);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -200,19 +247,25 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   } = useAccessibility();
 
   const speakIfAllowed = useCallback(
-    (text: string, onEnd?: () => void) => {
+    (text: string, onEnd?: () => void): boolean => {
       const currentMode = localStorage.getItem('medimate_interaction_mode') || 'voice_text';
-      if (currentMode !== 'text_only' && !isVoiceMuted) {
+      if (
+        currentMode !== 'text_only' &&
+        !isVoiceMuted &&
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window
+      ) {
         speak(text, language, onEnd);
-      } else {
-        onEnd?.();
+        return true;
       }
+      onEnd?.();
+      return false;
     },
     [isVoiceMuted, language, speak]
   );
 
   const appendSakhiMessage = useCallback(
-    (text: string, alsoSpeak = true) => {
+    (text: string, alsoSpeak = true): boolean => {
       const msg: SakhiMessage = {
         id: Date.now().toString() + '-' + Math.random().toString(36).slice(2, 6),
         sender: 'sakhi',
@@ -220,7 +273,8 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       setMessages(prev => [...prev, msg]);
-      if (alsoSpeak) speakIfAllowed(text);
+      if (alsoSpeak) return speakIfAllowed(text);
+      return false;
     },
     [speakIfAllowed]
   );
@@ -254,9 +308,35 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (isAuthenticated && user) {
       refreshAssistantData();
+      api
+        .getSakhiSession()
+        .then(res => {
+          if (res.success && res.data) {
+            persistedSessionIdRef.current = res.data.id;
+            sessionMemoryRef.current = {
+              ...(res.data.sessionMemory || {}),
+              taskState: res.data.taskState || res.data.sessionMemory?.taskState,
+            };
+            if (Array.isArray(res.data.messages) && res.data.messages.length > 0) {
+              setMessages([
+                createWelcomeMessage(),
+                ...res.data.messages.map((m: any) => ({
+                  id: m.id,
+                  sender: m.sender,
+                  text: m.text,
+                  timestamp: m.createdAt
+                    ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    : '',
+                })),
+              ]);
+            }
+          }
+        })
+        .catch(() => {});
     } else {
       setContacts([]);
       setReminders([]);
+      persistedSessionIdRef.current = undefined;
     }
   }, [isAuthenticated, user?.id, refreshAssistantData]);
 
@@ -266,30 +346,51 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!action) return;
     setPendingAction(null);
 
+    let willSpeak = false;
     if (action.type === 'confirm_call') {
       const res = launchPhoneDialer(action.payload.phone);
-      appendSakhiMessage(res.message, true);
+      willSpeak = appendSakhiMessage(res.message, true);
     } else if (action.type === 'confirm_sms') {
       const res = launchSmsComposer(action.payload.phone, action.payload.messageBody);
-      appendSakhiMessage(res.message, true);
+      willSpeak = appendSakhiMessage(res.message, true);
     } else if (action.type === 'confirm_message') {
       if (action.payload.channel === 'whatsapp') {
         const res = launchWhatsAppComposer(action.payload.phone, action.payload.messageBody);
-        appendSakhiMessage(res.message, true);
+        willSpeak = appendSakhiMessage(res.message, true);
       } else {
         const res = launchSmsComposer(action.payload.phone, action.payload.messageBody);
-        appendSakhiMessage(res.message, true);
+        willSpeak = appendSakhiMessage(res.message, true);
       }
     } else if (action.type === 'confirm_open_website') {
       const res = launchSafeExternalWebsite(action.payload.url);
-      appendSakhiMessage(res.message, true);
+      willSpeak = appendSakhiMessage(res.message, true);
+    } else if (action.type === 'confirm_agent_action') {
+      if (action.payload?.kind === 'draft_email') {
+        const { recipientEmail, subject, body } = action.payload.details || {};
+        const mailto = `mailto:${encodeURIComponent(recipientEmail || '')}?subject=${encodeURIComponent(
+          subject || ''
+        )}&body=${encodeURIComponent(body || '')}`;
+        window.open(mailto, '_blank');
+        willSpeak = appendSakhiMessage(
+          `Opened your email app with the draft "${subject || 'Email'}".`,
+          true
+        );
+      } else {
+        // Server-verified agentic execution (booking / cancellation / rescheduling)
+        sendQueueRef.current = sendQueueRef.current
+          .then(() => executeSendMessageRef.current?.('Yes'))
+          .catch(() => {});
+        return;
+      }
     }
+    voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
   }, [appendSakhiMessage]);
 
   const cancelPendingAction = useCallback(() => {
     if (!pendingActionRef.current) return;
     setPendingAction(null);
-    appendSakhiMessage('Okay, I cancelled that action.', true);
+    const willSpeak = appendSakhiMessage('Okay, I cancelled that action.', true);
+    voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
   }, [appendSakhiMessage]);
 
   const selectDisambiguatedContact = useCallback(
@@ -299,6 +400,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       sessionMemoryRef.current.lastReferencedContact = contact;
 
+      let willSpeak = false;
       if (current.payload.actionType === 'call_contact') {
         setPendingAction({
           id: Date.now().toString(),
@@ -306,7 +408,10 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           label: `Call ${contact.name} (${contact.phone})`,
           payload: contact,
         });
-        appendSakhiMessage(`Would you like me to open the phone dialer for ${contact.name} (${contact.phone})?`, true);
+        willSpeak = appendSakhiMessage(
+          `Would you like me to open the phone dialer for ${contact.name} (${contact.phone})?`,
+          true
+        );
       } else {
         const ch = current.payload.channel || 'sms';
         setPendingAction({
@@ -319,14 +424,17 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             channel: ch,
           },
         });
-        appendSakhiMessage(
+        willSpeak = appendSakhiMessage(
           `Ready to send "${current.payload.messageBody || ''}" to ${contact.name}. Shall I open ${ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}?`,
           true
         );
       }
+      voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
     },
     [appendSakhiMessage]
   );
+
+  const executeSendMessageRef = useRef<((msg: string, ctx?: SakhiActiveContext) => Promise<void>) | null>(null);
 
   const executeSendMessage = useCallback(
     async (messageText: string, overrideContext?: SakhiActiveContext) => {
@@ -345,13 +453,22 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (activePending) {
         if (/^(yes|yeah|yep|sure|ok|okay|confirm|go ahead|do it|open it|proceed|please do)$/i.test(trimmed)) {
           setMessages(prev => [...prev, userMsg]);
-          confirmPendingAction();
-          return;
+          if (activePending.type === 'confirm_agent_action' && activePending.payload?.kind !== 'draft_email') {
+            // Clear UI card and proceed cleanly to server execution with "Yes"
+            setPendingAction(null);
+          } else {
+            confirmPendingAction();
+            return;
+          }
         }
         if (/^(no|nope|cancel|nevermind|never mind|don't)$/i.test(trimmed)) {
           setMessages(prev => [...prev, userMsg]);
-          cancelPendingAction();
-          return;
+          if (activePending.type === 'confirm_agent_action' && activePending.payload?.kind !== 'draft_email') {
+            setPendingAction(null);
+          } else {
+            cancelPendingAction();
+            return;
+          }
         }
         if (activePending.type === 'disambiguate_contact' && Array.isArray(activePending.payload?.matches)) {
           const match = activePending.payload.matches.find((m: any) =>
@@ -377,9 +494,12 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       try {
         const contextPayload: Record<string, any> = {
+          sessionId: persistedSessionIdRef.current,
           page: location.pathname,
           history: prevHistory,
           sessionMemory: sessionMemoryRef.current,
+          discoveryState: sessionMemoryRef.current.discoveryState,
+          taskState: sessionMemoryRef.current.taskState,
           deviceContacts: deviceContactsCacheRef.current,
         };
 
@@ -401,10 +521,20 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         }
 
+        const requestSeq = ++activeChatSeqRef.current;
         const res = await api.chatSakhi(trimmed, contextPayload, language);
+        if (requestSeq !== activeChatSeqRef.current) {
+          return; // Cancelled/superseded by user voice interruption
+        }
 
+        if (res.data?.sessionId) {
+          persistedSessionIdRef.current = res.data.sessionId;
+        }
         if (res.data?.memoryPatch) {
           sessionMemoryRef.current = { ...sessionMemoryRef.current, ...res.data.memoryPatch };
+        }
+        if (res.data?.taskPlan) {
+          setActiveTaskPlan(res.data.taskPlan);
         }
 
         let extraStatusNote = '';
@@ -415,6 +545,19 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             navigate(act.payload.path);
           } else if (act.type === 'set_report_context' && act.payload?.reportId) {
             setActiveContext({ type: 'report', ...act.payload });
+          } else if (act.type === 'show_appointment_options' && Array.isArray(act.payload?.options)) {
+            setAppointmentOptions(act.payload.options);
+          } else if (act.type === 'show_booking_confirmation' && act.payload) {
+            setAppointmentOptions([]);
+            setConfirmedBooking(act.payload);
+          } else if (act.type === 'request_location_choice') {
+            setShowLocationPrompt(true);
+            setLocationPromptMeta(act.payload || null);
+            setDiscoveryError(null);
+          } else if (act.type === 'show_clinic_discovery' && act.payload) {
+            setShowLocationPrompt(false);
+            setDiscoveryResult(act.payload);
+            setDiscoveryError(null);
           } else if (act.type === 'schedule_reminder_notification') {
             refreshAssistantData();
             window.dispatchEvent(new Event('medimate:notifications-refresh'));
@@ -431,6 +574,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             act.type === 'confirm_sms' ||
             act.type === 'confirm_message' ||
             act.type === 'confirm_open_website' ||
+            act.type === 'confirm_agent_action' ||
             act.type === 'disambiguate_contact'
           ) {
             setPendingAction({
@@ -454,9 +598,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
 
         setMessages(prev => [...prev, sakhiMsg]);
-        speakIfAllowed(replyText);
+        const willSpeak = speakIfAllowed(replyText);
+        voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
       } catch (err: any) {
         console.warn('Sakhi chat error:', err);
+        voiceActionsRef.current.notifyProcessingComplete?.(false);
         setMessages(prev => [
           ...prev,
           {
@@ -487,6 +633,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ]
   );
 
+  // Sync executeSendMessageRef for confirmPendingAction
+  useEffect(() => {
+    executeSendMessageRef.current = executeSendMessage;
+  }, [executeSendMessage]);
+
   // Serialize asynchronous message submissions so rapid voice/text turns never mix up conversation order
   const sendMessage = useCallback(
     (messageText: string, overrideContext?: SakhiActiveContext): Promise<void> => {
@@ -497,21 +648,35 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [executeSendMessage]
   );
 
+  const selectAppointmentOption = useCallback(
+    async (option: AppointmentOptionCard) => {
+      await sendMessage(`Book option ${option.optionNumber} with ${option.doctorName}`);
+    },
+    [sendMessage]
+  );
+
+  const clearBookingConfirmation = useCallback(() => {
+    setConfirmedBooking(null);
+  }, []);
+
   const voiceActionsRef = useRef<{
     cancelListening?: () => void;
     startQueryListening?: () => Promise<boolean> | void;
     updateInteractionMode?: (mode: SakhiInteractionMode) => void;
+    notifyProcessingComplete?: (willSpeak: boolean) => void;
   }>({});
 
   const handleVoiceCommand = useCallback(
     (command: VoiceControlCommand) => {
       switch (command) {
         case 'stop': {
+          activeChatSeqRef.current += 1;
           stopSpeaking();
           voiceActionsRef.current.cancelListening?.();
           break;
         }
         case 'listen': {
+          activeChatSeqRef.current += 1;
           stopSpeaking();
           voiceActionsRef.current.startQueryListening?.();
           break;
@@ -560,6 +725,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           break;
         }
         case 'end_conversation': {
+          activeChatSeqRef.current += 1;
           stopSpeaking();
           voiceActionsRef.current.cancelListening?.();
           const goodbye = 'Take good care of your health. Goodbye!';
@@ -583,7 +749,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const {
+    canonicalState: canonicalVoiceState,
     voiceState,
+    diagnostics: voiceDiagnostics,
     interactionMode,
     updateInteractionMode,
     isContinuousMode,
@@ -599,20 +767,24 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     startQueryListening,
     stopListening,
     cancelListening,
+    notifyProcessingComplete,
+    resetVoicePipeline,
     requestMicPermission,
   } = useSakhiVoice({
     language,
     isSpeaking,
-    onWakeWordDetected: () => {
+    isPaused,
+    isVoiceMuted,
+    onWakeWordDetected: (hasInlineQuery) => {
+      activeChatSeqRef.current += 1;
+      stopSpeaking();
       setIsOpen(true);
       setWakeDetectedBanner(true);
       setTimeout(() => setWakeDetectedBanner(false), 4000);
 
-      const greeting = "I'm listening. How can I help?";
-      appendSakhiMessage(greeting, false);
-      setTimeout(() => {
-        voiceActionsRef.current.startQueryListening?.();
-      }, 120);
+      if (!hasInlineQuery) {
+        appendSakhiMessage("I'm listening. How can I help?", false);
+      }
     },
     onQueryCaptured: (capturedQuery, audit) => {
       if (audit) {
@@ -627,16 +799,190 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
 
   useEffect(() => {
-    voiceActionsRef.current = { cancelListening, startQueryListening, updateInteractionMode };
-  }, [cancelListening, startQueryListening, updateInteractionMode]);
+    voiceActionsRef.current = {
+      cancelListening,
+      startQueryListening,
+      updateInteractionMode,
+      notifyProcessingComplete,
+    };
+  }, [cancelListening, startQueryListening, updateInteractionMode, notifyProcessingComplete]);
 
   const clearChat = useCallback(() => {
+    activeChatSeqRef.current += 1;
     stopSpeaking();
-    cancelListening();
+    resetVoicePipeline();
     setPendingAction(null);
+    setShowLocationPrompt(false);
+    setLocationPromptMeta(null);
+    setDiscoveryResult(null);
+    setDiscoveryError(null);
+    setSelectedBookingClinic(null);
+    setActiveTaskPlan(null);
+    setAppointmentOptions([]);
+    setConfirmedBooking(null);
     sessionMemoryRef.current = {};
     setMessages([createWelcomeMessage()]);
-  }, [stopSpeaking, cancelListening]);
+    if (isAuthenticated) {
+      api
+        .resetSakhiSession()
+        .then(res => {
+          if (res.success && res.data?.id) persistedSessionIdRef.current = res.data.id;
+        })
+        .catch(() => {});
+    }
+  }, [stopSpeaking, resetVoicePipeline, isAuthenticated]);
+
+  const clearDiscovery = useCallback(() => {
+    setShowLocationPrompt(false);
+    setLocationPromptMeta(null);
+    setDiscoveryResult(null);
+    setDiscoveryError(null);
+    setSelectedBookingClinic(null);
+    if (sessionMemoryRef.current.discoveryState) {
+      sessionMemoryRef.current = { ...sessionMemoryRef.current, discoveryState: { stage: 'idle' } };
+    }
+  }, []);
+
+  const submitDiscoveryGeolocation = useCallback(
+    async (travelMode: TravelMode = 'driving') => {
+      if (!navigator.geolocation) {
+        setDiscoveryError('Browser geolocation is unavailable on this device. Please enter your area, city, or PIN code manually.');
+        return;
+      }
+      setDiscoveryError(null);
+      setIsDiscoveryLoading(true);
+
+      navigator.geolocation.getCurrentPosition(
+        async pos => {
+          try {
+            const { latitude: lat, longitude: lng } = pos.coords;
+            const res = await api.chatSakhi(
+              'Search nearby clinics using my current location',
+              {
+                page: location.pathname,
+                sessionMemory: sessionMemoryRef.current,
+                discoveryState: sessionMemoryRef.current.discoveryState,
+                discoveryLocation: {
+                  source: 'geolocation',
+                  consentGranted: true,
+                  lat,
+                  lng,
+                  travelMode,
+                },
+              },
+              language
+            );
+            if (res.data?.memoryPatch) {
+              sessionMemoryRef.current = { ...sessionMemoryRef.current, ...res.data.memoryPatch };
+            }
+            const discAct = (res.data?.actions || []).find((a: any) => a.type === 'show_clinic_discovery');
+            if (discAct?.payload) {
+              setShowLocationPrompt(false);
+              setDiscoveryResult(discAct.payload);
+            }
+            if (res.data?.reply) {
+              appendSakhiMessage(res.data.reply, true);
+            }
+          } catch (err: any) {
+            setDiscoveryError(err?.message || 'Failed to search nearby clinics.');
+          } finally {
+            setIsDiscoveryLoading(false);
+          }
+        },
+        err => {
+          setIsDiscoveryLoading(false);
+          const msg =
+            err.code === err.PERMISSION_DENIED
+              ? 'Location permission was denied. No problem — please enter your area, city, or PIN code manually below.'
+              : 'Could not determine your GPS location. Please enter your area, city, or PIN code manually below.';
+          setDiscoveryError(msg);
+        },
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+      );
+    },
+    [appendSakhiMessage, language, location.pathname]
+  );
+
+  const submitDiscoveryManualLocation = useCallback(
+    async (manualQuery: string, travelMode: TravelMode = 'driving') => {
+      const clean = manualQuery.trim();
+      if (clean.length < 2) {
+        setDiscoveryError('Please enter a valid area, city, or 6-digit PIN code.');
+        return;
+      }
+      setDiscoveryError(null);
+      setIsDiscoveryLoading(true);
+      try {
+        const res = await api.chatSakhi(
+          `Search clinics near ${clean}`,
+          {
+            page: location.pathname,
+            sessionMemory: sessionMemoryRef.current,
+            discoveryState: sessionMemoryRef.current.discoveryState,
+            discoveryLocation: {
+              source: 'manual',
+              manualQuery: clean,
+              travelMode,
+            },
+          },
+          language
+        );
+        if (res.data?.memoryPatch) {
+          sessionMemoryRef.current = { ...sessionMemoryRef.current, ...res.data.memoryPatch };
+        }
+        const discAct = (res.data?.actions || []).find((a: any) => a.type === 'show_clinic_discovery');
+        if (discAct?.payload) {
+          setShowLocationPrompt(false);
+          setDiscoveryResult(discAct.payload);
+          if (res.data?.reply) appendSakhiMessage(res.data.reply, true);
+        } else {
+          setDiscoveryError(res.data?.reply || 'Location not found. Try a nearby locality or 6-digit PIN code.');
+        }
+      } catch (err: any) {
+        setDiscoveryError(err?.message || 'Could not search clinics for that location.');
+      } finally {
+        setIsDiscoveryLoading(false);
+      }
+    },
+    [appendSakhiMessage, language, location.pathname]
+  );
+
+  const changeDiscoveryTravelMode = useCallback(
+    async (travelMode: TravelMode) => {
+      if (!discoveryResult) return;
+      setIsDiscoveryLoading(true);
+      setDiscoveryError(null);
+      try {
+        const loc = discoveryResult.location;
+        const res = await api.searchClinics({
+          symptoms: sessionMemoryRef.current.discoveryState?.symptoms,
+          specialty: discoveryResult.specialty,
+          locationSource: loc.source,
+          consentGranted: loc.consentGranted,
+          lat: loc.lat,
+          lng: loc.lng,
+          manualQuery: loc.source === 'manual' ? loc.label : undefined,
+          travelMode,
+        });
+        if (res.success && res.data && !res.data.emergency) {
+          setDiscoveryResult(res.data);
+        }
+      } catch (err: any) {
+        setDiscoveryError(err?.message || 'Failed to recalculate travel times.');
+      } finally {
+        setIsDiscoveryLoading(false);
+      }
+    },
+    [discoveryResult]
+  );
+
+  const openBookingForClinic = useCallback((clinic: DiscoveredClinic) => {
+    setSelectedBookingClinic(clinic);
+  }, []);
+
+  const closeBookingModal = useCallback(() => {
+    setSelectedBookingClinic(null);
+  }, []);
 
   const clearActiveContext = useCallback(() => {
     setActiveContext(null);
@@ -754,7 +1100,26 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deleteReminderById,
         activeReminderAlert,
         dismissReminderAlert: () => setActiveReminderAlert(null),
+        showLocationPrompt,
+        locationPromptMeta,
+        discoveryResult,
+        isDiscoveryLoading,
+        discoveryError,
+        selectedBookingClinic,
+        submitDiscoveryGeolocation,
+        submitDiscoveryManualLocation,
+        changeDiscoveryTravelMode,
+        clearDiscovery,
+        openBookingForClinic,
+        closeBookingModal,
+        activeTaskPlan,
+        appointmentOptions,
+        confirmedBooking,
+        selectAppointmentOption,
+        clearBookingConfirmation,
+        canonicalVoiceState,
         voiceState,
+        voiceDiagnostics,
         interactionMode,
         updateInteractionMode,
         isContinuousMode,

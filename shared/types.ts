@@ -309,3 +309,205 @@ export interface PaginatedResponse<T> {
   totalPages: number;
 }
 
+// --- Sakhi Smart Healthcare Discovery & Booking ---
+export type TravelMode = 'driving' | 'walking' | 'two_wheeler';
+export type ClinicOpenStatus = 'open' | 'closed' | 'unverified';
+export type DoctorAvailabilityStatus = 'available' | 'unavailable' | 'unverified';
+export type AppointmentSlotStatus = 'slots_available' | 'no_slots' | 'booking_unsupported';
+export type FeeStatus = 'verified' | 'unavailable';
+export type BookingMode = 'medimate_live' | 'external_contact';
+
+export interface DiscoveryLocation {
+  label: string;
+  lat: number;
+  lng: number;
+  source: 'geolocation' | 'manual';
+  consentGranted: boolean;
+  area?: string;
+  city?: string;
+  pincode?: string;
+}
+
+export interface LocationSuggestion {
+  label: string;
+  lat: number;
+  lng: number;
+  city?: string;
+  pincode?: string;
+  country?: string;
+}
+
+export interface DiscoveredClinic {
+  id: string;
+  name: string;
+  facilityType: 'clinic' | 'hospital' | 'practice';
+  doctorId?: string;
+  doctorName: string | null;
+  doctorCredentialsVerified: boolean;
+  doctorExperienceYears?: number | null;
+  doctorLicenseNumber?: string | null;
+  specialization: string;
+  matchedSpecialties: string[];
+  address: string;
+  city?: string;
+  pincode?: string;
+  lat: number;
+  lng: number;
+  phone: string | null;
+  websiteUrl: string | null;
+  bookingUrl: string | null;
+  imageUrl: string | null;
+
+  // Strictly separated availability signals
+  clinicOpenStatus: ClinicOpenStatus;
+  operatingHoursText: string | null;
+  doctorAvailabilityStatus: DoctorAvailabilityStatus;
+  appointmentSlotStatus: AppointmentSlotStatus;
+  availableSlotsCount: number | null;
+  nextAvailableSlot: string | null;
+
+  // Road distance & duration (never straight-line dressed as road driving)
+  distanceKm: number | null;
+  durationMinutes: number | null;
+  travelMode: TravelMode;
+  distanceStatus: 'verified' | 'unavailable';
+  routeSummary: string | null;
+  directionsUrl: string;
+
+  // Fees in INR (₹)
+  consultationFee: number | null;
+  feeCurrency: 'INR';
+  feeStatus: FeeStatus;
+  feeDisplay: string;
+  additionalChargesNote: string;
+
+  // Booking & provenance
+  bookingMode: BookingMode;
+  providerSource: 'medimate_verified' | 'google_places' | 'openstreetmap';
+  providerVerified: boolean;
+}
+
+export interface ClinicRecommendation {
+  category: 'best_overall' | 'most_affordable' | 'nearest';
+  title: string;
+  clinic: DiscoveredClinic | null;
+  reasons: string[];
+  unavailableReason?: string;
+}
+
+export interface DiscoverySearchResult {
+  specialty: string;
+  specialtyConfidence: 'clear' | 'ambiguous';
+  specialtyDisclaimer: string;
+  location: DiscoveryLocation;
+  travelMode: TravelMode;
+  recommendations: {
+    bestOverall: ClinicRecommendation;
+    mostAffordable: ClinicRecommendation;
+    nearest: ClinicRecommendation;
+  };
+  clinics: DiscoveredClinic[];
+  warnings: string[];
+  providerInfo: {
+    placesProvider: 'google_places' | 'openstreetmap';
+    routingProvider: 'google_routes' | 'osrm';
+  };
+  searchedAt: string;
+}
+
+export interface PatientRequirementState {
+  stage: 'idle' | 'analyzing_symptoms' | 'awaiting_location' | 'showing_results' | 'emergency';
+  symptoms?: string;
+  duration?: string;
+  severity?: 'mild' | 'moderate' | 'severe';
+  priorConsult?: 'yes' | 'no';
+  identifiedSpecialty?: string;
+  specialtyConfidence?: 'clear' | 'ambiguous';
+  specialtyReason?: string;
+  askedQuestions?: string[];
+  emergencyDetected?: boolean;
+  location?: DiscoveryLocation;
+}
+
+// --- Sakhi Autonomous Agentic Orchestration & Memory ---
+export type AgentPlanStepStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'awaiting_confirmation'
+  | 'completed'
+  | 'failed';
+
+export interface AgentPlanStep {
+  id: string;
+  label: string;
+  tool?: string;
+  status: AgentPlanStepStatus;
+  detail?: string;
+}
+
+export interface AgentTaskPlan {
+  goal: string;
+  phase: 'planning' | 'collecting_info' | 'awaiting_confirmation' | 'executing' | 'completed' | 'failed';
+  steps: AgentPlanStep[];
+  currentStepIndex: number;
+}
+
+export interface AppointmentOptionCard {
+  optionNumber: number;
+  doctorId: string;
+  doctorName: string;
+  specialization: string;
+  clinicName: string;
+  clinicAddress: string;
+  date: string;
+  timeSlot: string;
+  availableSlots: string[];
+  consultationFee: number | null;
+  consultationType: 'in_person' | 'online';
+}
+
+export interface PendingAgentConfirmation {
+  id: string;
+  kind:
+    | 'book_appointment'
+    | 'cancel_appointment'
+    | 'reschedule_appointment'
+    | 'delete_reminder'
+    | 'draft_email';
+  title: string;
+  summary: string;
+  details: Record<string, any>;
+}
+
+export interface AgentTaskState {
+  workflow:
+    | 'idle'
+    | 'direct_booking'
+    | 'reschedule_appointment'
+    | 'cancel_appointment'
+    | 'visit_preparation'
+    | 'hospital_booking';
+  specialty?: string;
+  preferredDate?: string;
+  preferredTime?: string;
+  symptoms?: string;
+  consultationType?: 'in_person' | 'online';
+  candidateOptions?: AppointmentOptionCard[];
+  selectedOption?: AppointmentOptionCard;
+  targetAppointmentId?: string;
+  lastBookedAppointmentId?: string;
+  lastBookedReference?: string;
+  pendingConfirmation?: PendingAgentConfirmation | null;
+  visitPrepNotes?: string;
+}
+
+export interface AgentAuditRecord {
+  id: string;
+  action: string;
+  resourceType?: string;
+  resourceId?: string;
+  details?: string;
+  createdAt: string;
+}
+
+
