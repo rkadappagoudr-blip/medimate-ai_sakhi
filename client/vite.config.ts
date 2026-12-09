@@ -23,6 +23,15 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom', 'react-router-dom'],
+          'leaflet-vendor': ['leaflet'],
+          'ui-vendor': ['lucide-react', 'date-fns', 'clsx'],
+        },
+      },
+    },
   },
 });
 

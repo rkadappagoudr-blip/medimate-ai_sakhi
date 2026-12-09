@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, authenticateTokenOrQuery } from '../middleware/auth.js';
 import { uploadSingle } from '../middleware/upload.js';
 import { query, queryOne, execute } from '../db/helpers.js';
 import { processDocument } from '../services/documents.js';
@@ -138,17 +138,38 @@ router.get('/:id', authenticateToken, (req: Request, res: Response): void => {
   }
 });
 
-// View document inline (Images / PDFs / Reports)
-router.get('/:id/view', (req: Request, res: Response): void => {
+function canAccessDocument(requestUserId: string, activeRole: string, ownerId: string): boolean {
+  if (ownerId === requestUserId) return true;
+  if (activeRole === 'doctor') {
+    const appt = queryOne(
+      'SELECT id FROM appointments WHERE patient_id = ? AND doctor_id = ?',
+      [ownerId, requestUserId]
+    );
+    if (appt) return true;
+  }
+  const rel = queryOne(
+    `SELECT id FROM guardian_relationships
+     WHERE patient_user_id = ? AND guardian_user_id = ? AND status = 'accepted'`,
+    [ownerId, requestUserId]
+  );
+  return Boolean(rel);
+}
+
+// View document inline (Images / PDFs / Reports) — authenticated & access-checked
+router.get('/:id/view', authenticateTokenOrQuery, (req: Request, res: Response): void => {
   try {
     const doc = queryOne('SELECT * FROM documents WHERE id = ?', [req.params.id]);
     if (!doc) {
       res.status(404).json({ success: false, error: 'Document not found' });
       return;
     }
+    if (!canAccessDocument(req.user!.userId, req.user!.activeRole, doc.patient_id)) {
+      res.status(403).json({ success: false, error: 'Access denied' });
+      return;
+    }
 
     const uploadDir = getUploadDir();
-    const filePath = path.resolve(uploadDir, doc.file_name);
+    const filePath = path.resolve(uploadDir, path.basename(doc.file_name));
 
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ success: false, error: 'File content missing on storage' });
@@ -158,31 +179,37 @@ router.get('/:id/view', (req: Request, res: Response): void => {
     if (doc.mime_type) {
       res.setHeader('Content-Type', doc.mime_type);
     }
-    res.setHeader('Content-Disposition', `inline; filename="${doc.original_name}"`);
+    const safeName = String(doc.original_name || 'document').replace(/[\r\n"]/g, '_');
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
     res.sendFile(filePath);
   } catch (error) {
     res.status(500).json({ success: false, error: 'View document failed' });
   }
 });
 
-// Download document
-router.get('/:id/download', (req: Request, res: Response): void => {
+// Download document — authenticated & access-checked
+router.get('/:id/download', authenticateTokenOrQuery, (req: Request, res: Response): void => {
   try {
     const doc = queryOne('SELECT * FROM documents WHERE id = ?', [req.params.id]);
     if (!doc) {
       res.status(404).json({ success: false, error: 'Document not found' });
       return;
     }
+    if (!canAccessDocument(req.user!.userId, req.user!.activeRole, doc.patient_id)) {
+      res.status(403).json({ success: false, error: 'Access denied' });
+      return;
+    }
 
     const uploadDir = getUploadDir();
-    const filePath = path.resolve(uploadDir, doc.file_name);
+    const filePath = path.resolve(uploadDir, path.basename(doc.file_name));
 
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ success: false, error: 'File content missing on storage' });
       return;
     }
 
-    res.download(filePath, doc.original_name);
+    const safeName = String(doc.original_name || 'document').replace(/[\r\n"]/g, '_');
+    res.download(filePath, safeName);
   } catch (error) {
     res.status(500).json({ success: false, error: 'Download failed' });
   }

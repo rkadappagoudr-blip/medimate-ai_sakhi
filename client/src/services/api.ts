@@ -95,6 +95,10 @@ export const api = {
   },
   uploadDocument: (formData: FormData) => request<any>('/documents/upload', { method: 'POST', body: formData }),
   deleteDocument: (id: string) => request<any>(`/documents/${id}`, { method: 'DELETE' }),
+  getDocumentUrl: (id: string, mode: 'view' | 'download' = 'view') => {
+    const token = localStorage.getItem('medimate_access_token');
+    return `${API_BASE}/documents/${encodeURIComponent(id)}/${mode}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+  },
 
   // Medical Reports
   getReports: () => request<any>('/reports'),

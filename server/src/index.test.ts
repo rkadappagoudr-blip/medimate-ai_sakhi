@@ -361,5 +361,35 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
       headers: { Authorization: `Bearer ${patientToken}` },
     });
     expect(delRes.status).toBe(200);
+
+    // 6. Verify document view endpoint enforces authentication (401 without token, 403 for unrelated user, 200 for owner & treating doctor)
+    const uploadedDocId = uploadRes.body.data.attachment.documentId;
+    const unauthView = await invokeApp('GET', `/api/documents/${uploadedDocId}/view`);
+    expect(unauthView.status).toBe(401);
+
+    const strangerReg = await invokeApp('POST', '/api/auth/register', {
+      body: {
+        email: 'stranger.audit@medimate.ai',
+        password: 'Password@123',
+        fullName: 'Unrelated User',
+        role: 'patient',
+      },
+    });
+    expect(strangerReg.status).toBe(201);
+    const strangerToken = strangerReg.body.data.accessToken;
+
+    const otherUserView = await invokeApp('GET', `/api/documents/${uploadedDocId}/view`, {
+      headers: { Authorization: `Bearer ${strangerToken}` },
+    });
+    expect(otherUserView.status).toBe(403);
+
+    const treatingDoctorView = await invokeApp('GET', `/api/documents/${uploadedDocId}/view`, {
+      headers: { Authorization: `Bearer ${doctorToken}` },
+    });
+    expect(treatingDoctorView.status).toBe(200);
+
+    const ownerQueryView = await invokeApp('GET', `/api/documents/${uploadedDocId}/view?token=${encodeURIComponent(patientToken)}`);
+    expect(ownerQueryView.status).toBe(200);
+    expect(ownerQueryView.text).toContain('Hemoglobin: 13.8 g/dL');
   });
 });

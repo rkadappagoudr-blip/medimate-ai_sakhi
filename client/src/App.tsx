@@ -1,11 +1,10 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AccessibilityProvider } from './contexts/AccessibilityContext';
 import { SakhiProvider } from './contexts/SakhiContext';
 import { AppLayout } from './components/layout/AppLayout';
 import { MedicalBackground } from './components/layout/MedicalBackground';
-import { SakhiPage } from './pages/patient/SakhiPage';
 
 // Auth Pages
 import { RoleSelection } from './pages/auth/RoleSelection';
@@ -14,29 +13,34 @@ import { Register } from './pages/auth/Register';
 import { ForgotPassword } from './pages/auth/ForgotPassword';
 import { Onboarding } from './pages/auth/Onboarding';
 
-// Patient Pages
-import { PatientDashboard } from './pages/patient/Dashboard';
-import { PatientProfilePage } from './pages/patient/Profile';
-import { DocumentsPage } from './pages/patient/Documents';
-import { ReportsPage } from './pages/patient/Reports';
-import { MedicationsPage } from './pages/patient/Medications';
-import { AppointmentsPage } from './pages/patient/Appointments';
-import { ConsultDoctorPage } from './pages/patient/ConsultDoctor';
-import { ClinicMapPage } from './pages/patient/ClinicMapPage';
-import { DietPage } from './pages/patient/Diet';
-import { MyGuardiansPage } from './pages/patient/MyGuardians';
+// Lazy-loaded Portal Pages (reduces initial JS payload & speeds up first paint)
+const SakhiPage = lazy(() => import('./pages/patient/SakhiPage').then(m => ({ default: m.SakhiPage })));
+const PatientDashboard = lazy(() => import('./pages/patient/Dashboard').then(m => ({ default: m.PatientDashboard })));
+const PatientProfilePage = lazy(() => import('./pages/patient/Profile').then(m => ({ default: m.PatientProfilePage })));
+const DocumentsPage = lazy(() => import('./pages/patient/Documents').then(m => ({ default: m.DocumentsPage })));
+const ReportsPage = lazy(() => import('./pages/patient/Reports').then(m => ({ default: m.ReportsPage })));
+const MedicationsPage = lazy(() => import('./pages/patient/Medications').then(m => ({ default: m.MedicationsPage })));
+const AppointmentsPage = lazy(() => import('./pages/patient/Appointments').then(m => ({ default: m.AppointmentsPage })));
+const ConsultDoctorPage = lazy(() => import('./pages/patient/ConsultDoctor').then(m => ({ default: m.ConsultDoctorPage })));
+const ClinicMapPage = lazy(() => import('./pages/patient/ClinicMapPage').then(m => ({ default: m.ClinicMapPage })));
+const DietPage = lazy(() => import('./pages/patient/Diet').then(m => ({ default: m.DietPage })));
+const MyGuardiansPage = lazy(() => import('./pages/patient/MyGuardians').then(m => ({ default: m.MyGuardiansPage })));
 
-// Guardian Pages
-import { GuardianDashboard } from './pages/guardian/Dashboard';
-import { GuardianPatientRecordsPage } from './pages/guardian/PatientRecords';
-import { CareCoordinationPage } from './pages/guardian/CareCoordination';
-import { GuardianProfilePage } from './pages/guardian/Profile';
+const GuardianDashboard = lazy(() => import('./pages/guardian/Dashboard').then(m => ({ default: m.GuardianDashboard })));
+const GuardianPatientRecordsPage = lazy(() => import('./pages/guardian/PatientRecords').then(m => ({ default: m.GuardianPatientRecordsPage })));
+const CareCoordinationPage = lazy(() => import('./pages/guardian/CareCoordination').then(m => ({ default: m.CareCoordinationPage })));
+const GuardianProfilePage = lazy(() => import('./pages/guardian/Profile').then(m => ({ default: m.GuardianProfilePage })));
 
-// Doctor Pages
-import { DoctorDashboard } from './pages/doctor/Dashboard';
-import { DoctorPatientRecordsPage } from './pages/doctor/PatientRecords';
-import { DoctorConsultationsPage } from './pages/doctor/Consultations';
-import { DoctorProfilePage } from './pages/doctor/Profile';
+const DoctorDashboard = lazy(() => import('./pages/doctor/Dashboard').then(m => ({ default: m.DoctorDashboard })));
+const DoctorPatientRecordsPage = lazy(() => import('./pages/doctor/PatientRecords').then(m => ({ default: m.DoctorPatientRecordsPage })));
+const DoctorConsultationsPage = lazy(() => import('./pages/doctor/Consultations').then(m => ({ default: m.DoctorConsultationsPage })));
+const DoctorProfilePage = lazy(() => import('./pages/doctor/Profile').then(m => ({ default: m.DoctorProfilePage })));
+
+const PageLoader: React.FC = () => (
+  <div className="min-h-[50vh] flex items-center justify-center">
+    <div className="w-8 h-8 border-4 border-teal-500 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 
 // Protected Route Guard
 const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRole?: string }> = ({
@@ -76,6 +80,7 @@ export const App: React.FC = () => {
         <AccessibilityProvider>
           <SakhiProvider>
             <MedicalBackground />
+            <Suspense fallback={<PageLoader />}>
             <Routes>
             {/* Public routes */}
             <Route path="/" element={<RoleSelection />} />
@@ -253,6 +258,7 @@ export const App: React.FC = () => {
             {/* Catch-all fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </Suspense>
           </SakhiProvider>
         </AccessibilityProvider>
       </AuthProvider>

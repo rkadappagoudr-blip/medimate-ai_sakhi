@@ -142,7 +142,8 @@ export async function extractDocumentTextAndConfidence(
       console.warn('[Doc Process] PDF text extraction error:', err);
     }
 
-    if (!extractedText || extractedText.trim().length < 40) {
+    const ocrEnabled = process.env.ENABLE_OCR !== 'false';
+    if (ocrEnabled && (!extractedText || extractedText.trim().length < 40)) {
       const visionPdf = await extractClinicalTextWithGemini(filePath, 'application/pdf');
       if (visionPdf && visionPdf.text.length > (extractedText?.length || 0)) {
         extractedText = visionPdf.text;
@@ -152,6 +153,10 @@ export async function extractDocumentTextAndConfidence(
       }
     }
   } else if (isImageMime(mimeType)) {
+    const ocrEnabled = process.env.ENABLE_OCR !== 'false';
+    if (!ocrEnabled) {
+      return { extractedText: '', ocrConfidence: 'low' };
+    }
     const [visionResult, tessResult] = await Promise.all([
       extractClinicalTextWithGemini(filePath, mimeType),
       extractTextWithTesseract(filePath),

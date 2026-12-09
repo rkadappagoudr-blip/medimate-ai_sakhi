@@ -3,12 +3,13 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
+import rateLimit from 'express-rate-limit';
+import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import dns from 'dns';
 import { fileURLToPath } from 'url';
-import { getUploadDir } from './config/env.js';
 
 // Force IPv4 first to prevent slow DNS/TLS stalls on dual-stack networks
 dns.setDefaultResultOrder('ipv4first');
@@ -16,7 +17,7 @@ dns.setDefaultResultOrder('ipv4first');
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-import { initializeDatabase } from './db/index.js';
+import { initializeDatabase, closeDatabase } from './db/index.js';
 import healthRoutes from './routes/health.js';
 import authRoutes from './routes/auth.js';
 import patientRoutes from './routes/patients.js';
@@ -50,9 +51,26 @@ app.use(morgan('dev'));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Static uploads serving (protected by routing where necessary, fallback)
-const uploadsDir = getUploadDir();
-app.use('/uploads', express.static(uploadsDir));
+// API rate limiting (disabled inside Vitest runs)
+if (!process.env.VITEST) {
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 400,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: 'Too many requests. Please try again in a few minutes.' },
+  });
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: 'Too many authentication attempts. Please try again later.' },
+  });
+  app.use('/api', apiLimiter);
+  app.use('/api/auth/login', authLimiter);
+  app.use('/api/auth/register', authLimiter);
+}
 
 // API Routes
 app.use('/api/health', healthRoutes);
@@ -246,6 +264,19 @@ if (clientDist) {
 
 // Error handling middleware
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (err instanceof multer.MulterError) {
+    const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    const msg =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'Uploaded file exceeds the maximum allowed size limit.'
+        : err.message || 'Invalid file upload request.';
+    res.status(status).json({ success: false, error: msg });
+    return;
+  }
+  if (typeof err?.message === 'string' && err.message.startsWith('File type not allowed:')) {
+    res.status(400).json({ success: false, error: err.message });
+    return;
+  }
   console.error('[Unhandled Error]:', err);
   res.status(500).json({ success: false, error: err.message || 'Internal server error' });
 });
@@ -289,5 +320,11 @@ export { app, seedInitialData };
 
 if (!process.env.VITEST) {
   start();
+  const handleShutdown = () => {
+    closeDatabase();
+    process.exit(0);
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
 }
 

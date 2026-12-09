@@ -194,7 +194,7 @@ export const DocumentsPage: React.FC = () => {
                   </button>
 
                   <a
-                    href={`/api/documents/${doc.id}/download`}
+                    href={api.getDocumentUrl(doc.id, 'download')}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-xs font-semibold text-[#546E7A] hover:text-[#26364A] px-2.5 py-1.5 rounded-xl hover:bg-[#F4F9FD] transition-colors"
@@ -231,11 +231,11 @@ export const DocumentsPage: React.FC = () => {
             <input
               type="file"
               required
-              accept=".pdf,.jpg,.jpeg,.png,.webp,.docx"
+              accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.webp"
               onChange={e => setSelectedFile(e.target.files?.[0] || null)}
               className="block w-full text-xs text-midnight-700 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer"
             />
-            <p className="text-[11px] text-midnight-400 mt-1">Supported: PDF, Images (JPG, PNG), DOCX up to 10MB</p>
+            <p className="text-[11px] text-midnight-400 mt-1">Supported: PDF, Images (JPG, PNG, WEBP), DOC, DOCX, TXT</p>
           </div>
 
           <div>
@@ -291,13 +291,13 @@ export const DocumentsPage: React.FC = () => {
             <div className="rounded-2xl border border-[#D7EBFB] bg-[#F4F9FD] p-2 overflow-hidden flex items-center justify-center min-h-[280px] max-h-[500px]">
               {viewingDoc.mimeType?.startsWith('image/') ? (
                 <img
-                  src={`/api/documents/${viewingDoc.id}/view`}
+                  src={api.getDocumentUrl(viewingDoc.id, 'view')}
                   alt={viewingDoc.originalName}
                   className="max-h-[460px] w-auto max-w-full rounded-xl object-contain shadow-xs"
                 />
               ) : viewingDoc.mimeType === 'application/pdf' ? (
                 <iframe
-                  src={`/api/documents/${viewingDoc.id}/view`}
+                  src={api.getDocumentUrl(viewingDoc.id, 'view')}
                   title={viewingDoc.originalName}
                   className="w-full h-[450px] rounded-xl border-0"
                 />
@@ -309,7 +309,7 @@ export const DocumentsPage: React.FC = () => {
                     Preview mode for {viewingDoc.mimeType || 'medical document'}. You can open it in a new window or download it.
                   </p>
                   <a
-                    href={`/api/documents/${viewingDoc.id}/view`}
+                    href={api.getDocumentUrl(viewingDoc.id, 'view')}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1976D2] text-white text-xs font-bold shadow-xs hover:bg-[#1565C0]"
@@ -333,7 +333,7 @@ export const DocumentsPage: React.FC = () => {
 
             <div className="flex items-center justify-between pt-3 border-t border-[#EDF6FD]">
               <a
-                href={`/api/documents/${viewingDoc.id}/view`}
+                href={api.getDocumentUrl(viewingDoc.id, 'view')}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#1976D2] hover:bg-[#EDF6FD] border border-transparent hover:border-[#D7EBFB] transition-all"
@@ -342,7 +342,7 @@ export const DocumentsPage: React.FC = () => {
               </a>
 
               <a
-                href={`/api/documents/${viewingDoc.id}/download`}
+                href={api.getDocumentUrl(viewingDoc.id, 'download')}
                 download
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#26A69A] hover:bg-[#00897B] text-white text-xs font-bold shadow-xs transition-all"
               >

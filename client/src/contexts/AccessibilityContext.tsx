@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { api } from '../services/api';
+import { useAuth } from './AuthContext';
 import type { AccessibilityPreferences } from '../../../shared/types';
 
 interface AccessibilityContextType {
@@ -41,6 +42,7 @@ const defaultPreferences: AccessibilityPreferences = {
 const AccessibilityContext = createContext<AccessibilityContextType | undefined>(undefined);
 
 export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, user } = useAuth();
   const [preferences, setPreferences] = useState<AccessibilityPreferences>(defaultPreferences);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -72,8 +74,13 @@ export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   useEffect(() => {
-    const token = localStorage.getItem('medimate_access_token');
-    if (!token) return;
+    if (!isAuthenticated || !user?.id) {
+      setPreferences(defaultPreferences);
+      setSpeechRateState(defaultPreferences.speechRate ?? 0.92);
+      setIsVoiceMuted(Boolean(defaultPreferences.isVoiceMuted));
+      setSelectedVoiceNameState(defaultPreferences.selectedVoiceName ?? '');
+      return;
+    }
     api.getAccessibility()
       .then(res => {
         if (res.success && res.data) {
@@ -84,7 +91,7 @@ export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       })
       .catch(() => {});
-  }, []);
+  }, [isAuthenticated, user?.id]);
 
   const updatePreferences = async (newPrefs: Partial<AccessibilityPreferences>) => {
     const updated = { ...preferences, ...newPrefs };

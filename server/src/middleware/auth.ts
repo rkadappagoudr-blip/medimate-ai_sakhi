@@ -84,6 +84,33 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
 }
 
 /**
+ * Middleware: Authenticate a request using a Bearer token, or optional `?token=` query param
+ * (used for inline document/media `<img src>` / `<iframe src>` / download links).
+ */
+export function authenticateTokenOrQuery(req: Request, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  const headerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  const queryToken = typeof req.query.token === 'string' && req.query.token.trim() ? req.query.token.trim() : null;
+  const token = headerToken || queryToken;
+
+  if (!token) {
+    res.status(401).json({ success: false, error: 'Authentication required. No token provided.' });
+    return;
+  }
+
+  try {
+    req.user = verifyAccessToken(token);
+    next();
+  } catch (error) {
+    if (error instanceof jwt.TokenExpiredError) {
+      res.status(401).json({ success: false, error: 'Token expired. Please refresh your token.' });
+      return;
+    }
+    res.status(403).json({ success: false, error: 'Invalid token.' });
+  }
+}
+
+/**
  * Middleware: Optional token authentication.
  * If a valid Bearer token is present, populates req.user.
  * If token is missing, expired, or invalid, leaves req.user undefined and continues.

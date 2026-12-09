@@ -40,6 +40,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
 import { useSakhi } from '../../contexts/SakhiContext';
+import { api } from '../../services/api';
 import { isNativeAndroidHost, requestAppNotificationPermission } from '../../services/platformActions';
 import {
   LocationAcquisitionCard,
@@ -893,7 +894,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
                       </div>
                       {msg.attachment.documentId && (
                         <a
-                          href={`/api/documents/${msg.attachment.documentId}/view`}
+                          href={api.getDocumentUrl(msg.attachment.documentId, 'view')}
                           target="_blank"
                           rel="noopener noreferrer"
                           className={`text-[10px] font-bold underline shrink-0 ${

@@ -717,6 +717,13 @@ export function useSakhiVoice({
         stopRecognition(false);
         mgr.transition('SPEAKING', 'awaiting_user_response_prompt', { force: true, sessionMode: 'none' });
         syncStateUI();
+        if (speakFallbackTimerRef.current) clearTimeout(speakFallbackTimerRef.current);
+        speakFallbackTimerRef.current = setTimeout(() => {
+          speakFallbackTimerRef.current = null;
+          if (!isSpeakingRef.current && mgr.state === 'SPEAKING' && voiceSessionActiveRef.current) {
+            startQueryListeningRef.current(false, false);
+          }
+        }, 2500);
         onWaitingPromptRef.current?.();
       }, 5000);
     };
