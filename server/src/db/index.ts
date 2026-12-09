@@ -429,6 +429,7 @@ function createTables(database: Database): void {
   ensureColumn('appointments', 'booking_reference', 'TEXT');
   ensureColumn('appointments', 'clinic_name', 'TEXT');
   ensureColumn('appointments', 'clinic_address', 'TEXT');
+  ensureColumn('sakhi_messages', 'attachment_json', 'TEXT');
 }
 
 /**

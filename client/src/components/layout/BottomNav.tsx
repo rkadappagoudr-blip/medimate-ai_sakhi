@@ -9,6 +9,7 @@ import {
   Users,
   Activity,
   Stethoscope,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -21,13 +22,14 @@ export const BottomNav: React.FC = () => {
     { label: 'Reports', path: '/patient/reports', icon: FileCheck2 },
     { label: 'Meds', path: '/patient/medications', icon: Pill },
     { label: 'Appts', path: '/patient/appointments', icon: Calendar },
-    { label: 'Profile', path: '/patient/profile', icon: UserCircle },
+    { label: 'Sakhi', path: '/patient/sakhi', icon: Sparkles },
   ];
 
   const guardianNav = [
     { label: 'Home', path: '/guardian/dashboard', icon: LayoutDashboard },
     { label: 'Patients', path: '/guardian/patients', icon: Users },
     { label: 'Care', path: '/guardian/care', icon: Activity },
+    { label: 'Sakhi', path: '/sakhi', icon: Sparkles },
     { label: 'Profile', path: '/guardian/profile', icon: UserCircle },
   ];
 
@@ -35,6 +37,7 @@ export const BottomNav: React.FC = () => {
     { label: 'Home', path: '/doctor/dashboard', icon: LayoutDashboard },
     { label: 'Patients', path: '/doctor/patients', icon: Users },
     { label: 'Consults', path: '/doctor/consultations', icon: Stethoscope },
+    { label: 'Sakhi', path: '/sakhi', icon: Sparkles },
     { label: 'Profile', path: '/doctor/profile', icon: UserCircle },
   ];
 

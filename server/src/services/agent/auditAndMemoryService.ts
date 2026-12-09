@@ -55,6 +55,23 @@ export function getAuditLogsForUser(userId: string, limit = 25): AgentAuditRecor
   }));
 }
 
+export interface SakhiAttachmentMeta {
+  documentId?: string;
+  reportId?: string;
+  fileName: string;
+  mimeType: string;
+  fileSize?: number;
+}
+
+export interface SakhiSessionSummary {
+  id: string;
+  title: string;
+  summary: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PersistedSakhiSession {
   id: string;
   userId: string;
@@ -68,8 +85,42 @@ export interface PersistedSakhiSession {
     text: string;
     taskPlan?: AgentTaskPlan;
     toolsUsed?: string[];
+    attachment?: SakhiAttachmentMeta;
     createdAt: string;
   }>;
+}
+
+export function listSakhiSessions(userId: string): SakhiSessionSummary[] {
+  const rows = query(
+    `SELECT
+       s.id,
+       s.title,
+       s.summary,
+       s.created_at,
+       s.updated_at,
+       (SELECT COUNT(*) FROM sakhi_messages m WHERE m.session_id = s.id) as message_count
+     FROM sakhi_sessions s
+     WHERE s.user_id = ?
+     ORDER BY s.updated_at DESC, s.created_at DESC`,
+    [userId]
+  );
+
+  return rows.map(r => ({
+    id: r.id,
+    title: r.title || 'Sakhi Conversation',
+    summary: r.summary || '',
+    messageCount: Number(r.message_count || 0),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}
+
+export function deleteSakhiSession(userId: string, sessionId: string): boolean {
+  const existing = queryOne('SELECT id FROM sakhi_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+  if (!existing) return false;
+  execute('DELETE FROM sakhi_messages WHERE session_id = ? AND user_id = ?', [sessionId, userId]);
+  execute('DELETE FROM sakhi_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+  return true;
 }
 
 export function loadOrCreateSakhiSession(userId: string, sessionId?: string): PersistedSakhiSession {
@@ -104,22 +155,26 @@ export function loadOrCreateSakhiSession(userId: string, sessionId?: string): Pe
   } catch {}
 
   const msgRows = query(
-    `SELECT id, sender, text, task_plan_json, tools_used_json, created_at
+    `SELECT id, sender, text, task_plan_json, tools_used_json, attachment_json, created_at
      FROM sakhi_messages
      WHERE session_id = ? AND user_id = ?
      ORDER BY rowid DESC
-     LIMIT 30`,
+     LIMIT 80`,
     [row.id, userId]
   ).reverse();
 
   const messages = msgRows.map(m => {
     let taskPlan: AgentTaskPlan | undefined;
     let toolsUsed: string[] | undefined;
+    let attachment: SakhiAttachmentMeta | undefined;
     try {
       if (m.task_plan_json) taskPlan = JSON.parse(m.task_plan_json);
     } catch {}
     try {
       if (m.tools_used_json) toolsUsed = JSON.parse(m.tools_used_json);
+    } catch {}
+    try {
+      if (m.attachment_json) attachment = JSON.parse(m.attachment_json);
     } catch {}
     return {
       id: m.id,
@@ -127,6 +182,7 @@ export function loadOrCreateSakhiSession(userId: string, sessionId?: string): Pe
       text: m.text,
       taskPlan,
       toolsUsed,
+      attachment,
       createdAt: m.created_at,
     };
   });
@@ -161,11 +217,12 @@ export function persistSakhiTurn(params: {
   sessionMemory?: Record<string, any>;
   taskPlan?: AgentTaskPlan;
   toolsUsed?: string[];
+  attachment?: SakhiAttachmentMeta;
 }): void {
-  const { sessionId, userId, userMessage, sakhiReply, taskState, sessionMemory, taskPlan, toolsUsed } = params;
+  const { sessionId, userId, userMessage, sakhiReply, taskState, sessionMemory, taskPlan, toolsUsed, attachment } = params;
 
   try {
-    const existing = queryOne('SELECT id, summary FROM sakhi_sessions WHERE id = ? AND user_id = ?', [
+    const existing = queryOne('SELECT id, title, summary FROM sakhi_sessions WHERE id = ? AND user_id = ?', [
       sessionId,
       userId,
     ]);
@@ -178,9 +235,9 @@ export function persistSakhiTurn(params: {
     }
 
     execute(
-      `INSERT INTO sakhi_messages (id, session_id, user_id, sender, text)
-       VALUES (?, ?, ?, 'user', ?)`,
-      [uuidv4(), sessionId, userId, userMessage]
+      `INSERT INTO sakhi_messages (id, session_id, user_id, sender, text, attachment_json)
+       VALUES (?, ?, ?, 'user', ?, ?)`,
+      [uuidv4(), sessionId, userId, userMessage, attachment ? JSON.stringify(attachment) : null]
     );
     execute(
       `INSERT INTO sakhi_messages (id, session_id, user_id, sender, text, task_plan_json, tools_used_json)
@@ -199,14 +256,22 @@ export function persistSakhiTurn(params: {
       taskPlan?.goal ? ` | Goal: ${taskPlan.goal}` : ''
     }`;
 
+    const shouldSetTitle = !existing?.title || existing.title === 'Sakhi Assistant Session';
+    const derivedTitle = shouldSetTitle
+      ? (attachment ? `File: ${attachment.fileName}` : userMessage).replace(/\s+/g, ' ').trim().slice(0, 56) ||
+        'Sakhi Conversation'
+      : existing.title;
+
     execute(
       `UPDATE sakhi_sessions
-       SET task_state_json = ?,
+       SET title = ?,
+           task_state_json = ?,
            session_memory_json = ?,
            summary = ?,
            updated_at = datetime('now')
        WHERE id = ? AND user_id = ?`,
       [
+        derivedTitle,
         JSON.stringify(taskState || {}),
         JSON.stringify(sessionMemory || {}),
         compactSummary,

@@ -16,6 +16,7 @@ import {
   runSmartClinicDiscovery,
   submitDiscoveryBooking,
   evaluateOpeningHoursString,
+  evaluateClinicAvailability,
   type GeocodeProvider,
   type ExternalClinicDirectoryProvider,
   type RoutingProvider,
@@ -734,5 +735,165 @@ describe('Sakhi Smart Healthcare Discovery & Appointment Booking Scenarios (1-12
     expect(chatRes.body.data.reply).toContain('112');
     expect(chatRes.body.data.discoveryState.stage).toBe('emergency');
     expect(chatRes.body.data.actions.some((a: any) => a.type === 'request_location_choice')).toBe(false);
+  });
+
+  it('Scenario 13: No clinic within 6 km -> automatically extends search distance & falls back to actual-location hospitals', async () => {
+    const radiiSeen: number[] = [];
+    const radiusExpandingProvider: ExternalClinicDirectoryProvider = {
+      async searchNearby({ radiusMeters, allowGeneralFallback }) {
+        radiiSeen.push(radiusMeters);
+        if (!allowGeneralFallback && radiusMeters < 30000) {
+          return [];
+        }
+        if (!allowGeneralFallback && radiusMeters >= 30000) {
+          return [
+            {
+              id: 'extended-eye-1',
+              name: 'Regional Eye Institute',
+              facilityType: 'hospital',
+              doctorName: null,
+              doctorCredentialsVerified: false,
+              specialization: 'Ophthalmologist',
+              matchedSpecialties: ['Ophthalmologist'],
+              address: 'Outer Ring Road, Bengaluru',
+              lat: 12.925,
+              lng: 77.675,
+              phone: '+91 80 4222 1111',
+              websiteUrl: null,
+              bookingUrl: null,
+              imageUrl: null,
+              operatingHoursText: 'Mo-Sa 09:00-19:00',
+              providerOpenNow: true,
+              consultationFee: null,
+              bookingMode: 'external_contact',
+              providerSource: 'openstreetmap',
+              providerVerified: false,
+            },
+          ];
+        }
+        return [];
+      },
+    };
+
+    const expanded = await runSmartClinicDiscovery({
+      specialty: 'Ophthalmologist',
+      locationSource: 'manual',
+      manualQuery: '560038',
+      includeInternalDb: false,
+      geocodeProviderOverride: mockGeocodeProvider,
+      externalDirectoryOverride: radiusExpandingProvider,
+      routingProviderOverride: makeRoutingProvider({ '12.9250,77.6750': { km: 22.5, mins: 38 } }),
+    });
+
+    expect(expanded.ok).toBe(true);
+    expect(radiiSeen).toContain(6000);
+    expect(radiiSeen).toContain(15000);
+    expect(radiiSeen).toContain(30000);
+    expect(expanded.result?.expandedSearch).toBe(true);
+    expect(expanded.result?.searchRadiusKm).toBe(30);
+    expect(expanded.result?.clinics).toHaveLength(1);
+    expect(expanded.result?.warnings.some(w => w.includes('Extended search distance to 30 km'))).toBe(true);
+
+    // Stage 3 fallback: only general hospital found at actual location when allowGeneralFallback is true
+    const generalFallbackProvider: ExternalClinicDirectoryProvider = {
+      async searchNearby({ allowGeneralFallback }) {
+        if (!allowGeneralFallback) return [];
+        return [
+          {
+            id: 'actual-loc-hosp',
+            name: 'Indiranagar Multi-Specialty Hospital',
+            facilityType: 'hospital',
+            doctorName: null,
+            doctorCredentialsVerified: false,
+            specialization: 'General Care / Multi-Specialty',
+            matchedSpecialties: ['General Care / Multi-Specialty'],
+            address: 'Indiranagar, Bengaluru',
+            lat: 12.978,
+            lng: 77.641,
+            phone: '+91 80 4333 4444',
+            websiteUrl: null,
+            bookingUrl: null,
+            imageUrl: null,
+            operatingHoursText: '24/7',
+            providerOpenNow: true,
+            consultationFee: null,
+            bookingMode: 'external_contact',
+            providerSource: 'openstreetmap',
+            providerVerified: false,
+          },
+        ];
+      },
+    };
+
+    const fallbackRes = await runSmartClinicDiscovery({
+      specialty: 'Ophthalmologist',
+      locationSource: 'manual',
+      manualQuery: '560038',
+      includeInternalDb: false,
+      geocodeProviderOverride: mockGeocodeProvider,
+      externalDirectoryOverride: generalFallbackProvider,
+      routingProviderOverride: makeRoutingProvider({ '12.9780,77.6410': { km: 1.1, mins: 4 } }),
+    });
+
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.result?.expandedSearch).toBe(true);
+    expect(fallbackRes.result?.fallbackUsed).toBe(true);
+    expect(fallbackRes.result?.clinics[0].id).toBe('actual-loc-hosp');
+  });
+
+  it('Scenario 14: Late-evening slot check looks ahead to next available day & autoNext endpoint shifts date', async () => {
+    // 2026-12-04 22:45 IST (17:15 UTC) — all today's slots (09:00-16:30) have passed
+    const lateNight = new Date('2026-12-04T17:15:00.000Z');
+    const availability = evaluateClinicAvailability(
+      {
+        id: `medimate-${seededDoctorId}`,
+        name: 'Apollo Health City',
+        facilityType: 'practice',
+        doctorId: seededDoctorId,
+        doctorName: 'Dr. Ramesh Patil',
+        doctorCredentialsVerified: true,
+        specialization: 'General Physician',
+        matchedSpecialties: ['General Physician'],
+        address: 'Jayanagar, Bengaluru',
+        lat: 12.9308,
+        lng: 77.5838,
+        phone: null,
+        websiteUrl: null,
+        bookingUrl: null,
+        imageUrl: null,
+        operatingHoursText: 'Mo-Sa 09:00-17:30',
+        consultationFee: 500,
+        bookingMode: 'medimate_live',
+        providerSource: 'medimate_verified',
+        providerVerified: true,
+      },
+      lateNight
+    );
+
+    expect(availability.doctorAvailabilityStatus).toBe('available');
+    expect(availability.appointmentSlotStatus).toBe('slots_available');
+    expect(availability.availableSlotsCount).toBeGreaterThan(0);
+    expect(availability.nextAvailableSlot).toBe('2026-12-05 09:00');
+
+    // Also verify ?autoNext=1 shifts forward when the requested date has no active schedule
+    const tomorrowDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const tomorrowStr = tomorrowDate.toISOString().split('T')[0];
+    const tomorrowDow = new Date(`${tomorrowStr}T00:00:00`).getDay();
+    const availId = `test-inactive-${Date.now()}`;
+    execute(
+      `INSERT INTO doctor_availability (id, doctor_id, day_of_week, start_time, end_time, slot_duration, is_active)
+       VALUES (?, ?, ?, '09:00', '17:00', 30, 0)`,
+      [availId, seededDoctorId, tomorrowDow]
+    );
+    try {
+      const autoNextRes = await invokeApp('GET', `/api/discovery/slots/${seededDoctorId}/${tomorrowStr}?autoNext=1`);
+      expect(autoNextRes.status).toBe(200);
+      expect(autoNextRes.body.success).toBe(true);
+      expect(autoNextRes.body.data.shiftedFromRequestedDate).toBe(true);
+      expect(autoNextRes.body.data.resolvedDate).not.toBe(tomorrowStr);
+      expect(autoNextRes.body.data.slots.some((s: any) => s.available)).toBe(true);
+    } finally {
+      execute('DELETE FROM doctor_availability WHERE id = ?', [availId]);
+    }
   });
 });

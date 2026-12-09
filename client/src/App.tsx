@@ -22,6 +22,7 @@ import { ReportsPage } from './pages/patient/Reports';
 import { MedicationsPage } from './pages/patient/Medications';
 import { AppointmentsPage } from './pages/patient/Appointments';
 import { ConsultDoctorPage } from './pages/patient/ConsultDoctor';
+import { ClinicMapPage } from './pages/patient/ClinicMapPage';
 import { DietPage } from './pages/patient/Diet';
 import { MyGuardiansPage } from './pages/patient/MyGuardians';
 
@@ -137,6 +138,14 @@ export const App: React.FC = () => {
               element={
                 <ProtectedRoute allowedRole="patient">
                   <ConsultDoctorPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/patient/clinic-map"
+              element={
+                <ProtectedRoute allowedRole="patient">
+                  <ClinicMapPage />
                 </ProtectedRoute>
               }
             />

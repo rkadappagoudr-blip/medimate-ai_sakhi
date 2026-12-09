@@ -30,6 +30,23 @@ import type {
   TravelMode,
 } from '../../../shared/types';
 
+export interface SakhiAttachmentMeta {
+  documentId?: string;
+  reportId?: string;
+  fileName: string;
+  mimeType: string;
+  fileSize?: number;
+}
+
+export interface SakhiSessionItem {
+  id: string;
+  title: string;
+  summary: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SakhiMessage {
   id: string;
   sender: 'user' | 'sakhi';
@@ -37,6 +54,7 @@ export interface SakhiMessage {
   timestamp: string;
   isError?: boolean;
   retryText?: string;
+  attachment?: SakhiAttachmentMeta;
 }
 
 export interface SakhiReportContextData {
@@ -115,6 +133,14 @@ interface SakhiContextValue {
   isLoading: boolean;
   language: 'en' | 'kn';
   setLanguage: (lang: 'en' | 'kn') => void;
+  sessions: SakhiSessionItem[];
+  activeSessionId?: string;
+  isSessionsLoading: boolean;
+  refreshSessions: () => Promise<void>;
+  selectSession: (sessionId: string) => Promise<void>;
+  startNewConversation: () => Promise<void>;
+  deleteSession: (sessionId: string) => Promise<void>;
+  uploadFileToSakhi: (file: File, customPrompt?: string) => Promise<void>;
   activeContext: SakhiActiveContext;
   clearActiveContext: () => void;
   wakeDetectedBanner: boolean;
@@ -158,6 +184,8 @@ interface SakhiContextValue {
   // Voice engine state & controls
   canonicalVoiceState: CanonicalVoiceState;
   voiceState: SakhiVoiceState;
+  isVoiceSessionActive: boolean;
+  waitingResponseNotice: boolean;
   voiceDiagnostics: VoiceDiagnosticSnapshot;
   interactionMode: SakhiInteractionMode;
   updateInteractionMode: (mode: SakhiInteractionMode) => void;
@@ -175,13 +203,17 @@ interface SakhiContextValue {
   startQueryListening: () => Promise<boolean>;
   stopListening: () => void;
   cancelListening: () => void;
+  endVoiceSession: () => void;
   requestMicPermission: () => Promise<boolean>;
 }
 
-const createWelcomeMessage = (): SakhiMessage => ({
+const createWelcomeMessage = (lang: 'en' | 'kn' = 'en'): SakhiMessage => ({
   id: 'welcome-' + Date.now(),
   sender: 'sakhi',
-  text: "Hello! I'm Sakhi — your AI healthcare companion. Ask me about symptoms, medications, medical reports, nutrition, mental well-being, or preparing for a doctor visit.",
+  text:
+    lang === 'kn'
+      ? 'ನಮಸ್ಕಾರ! ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ರೋಗಲಕ್ಷಣಗಳು, ಔಷಧಿಗಳು, ವೈದ್ಯಕೀಯ ವರದಿಗಳು, ಆಹಾರ ಪದ್ಧತಿ ಅಥವಾ ವೈದ್ಯರ ಭೇಟಿಯ ಕುರಿತು ನೀವು ನನ್ನನ್ನು ಕೇಳಬಹುದು. ಚಿತ್ರ, PDF ಅಥವಾ DOC ಫೈಲ್‌ಗಳನ್ನು ಸಹ ಅಪ್‌ಲೋಡ್ ಮಾಡಬಹುದು.'
+      : "Hello! I'm Sakhi — your AI healthcare companion. Ask me about symptoms, medications, medical reports, nutrition, mental well-being, or upload images, PDFs, or documents for analysis.",
   timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
 });
 
@@ -193,9 +225,18 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const location = useLocation();
 
   const [isOpen, setIsOpen] = useState(false);
-  const [language, setLanguage] = useState<'en' | 'kn'>('en');
-  const [messages, setMessages] = useState<SakhiMessage[]>([createWelcomeMessage()]);
+  const [language, setLanguageState] = useState<'en' | 'kn'>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('medimate_sakhi_language') : null;
+    return saved === 'kn' ? 'kn' : 'en';
+  });
+  const [messages, setMessages] = useState<SakhiMessage[]>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('medimate_sakhi_language') : null;
+    return [createWelcomeMessage(saved === 'kn' ? 'kn' : 'en')];
+  });
   const [isLoading, setIsLoading] = useState(false);
+  const [sessions, setSessions] = useState<SakhiSessionItem[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | undefined>(undefined);
+  const [isSessionsLoading, setIsSessionsLoading] = useState(false);
   const [activeContext, setActiveContext] = useState<SakhiActiveContext>(null);
   const [wakeDetectedBanner, setWakeDetectedBanner] = useState(false);
 
@@ -204,6 +245,8 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [activeReminderAlert, setActiveReminderAlert] = useState<ReminderItem | null>(null);
   const [lastTranscriptAudit, setLastTranscriptAudit] = useState<TranscriptAuditInfo | null>(null);
+  const [waitingResponseNotice, setWaitingResponseNotice] = useState(false);
+  const waitingNoticeTimerRef = useRef<any>(null);
 
   const [showLocationPrompt, setShowLocationPrompt] = useState(false);
   const [locationPromptMeta, setLocationPromptMeta] = useState<{ specialty?: string; symptoms?: string } | null>(null);
@@ -305,40 +348,85 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [isAuthenticated, appendSakhiMessage]);
 
+  const setLanguage = useCallback((lang: 'en' | 'kn') => {
+    setLanguageState(lang);
+    try {
+      localStorage.setItem('medimate_sakhi_language', lang);
+    } catch {}
+    setMessages(prev => {
+      if (prev.length === 1 && prev[0].id.startsWith('welcome-')) {
+        return [createWelcomeMessage(lang)];
+      }
+      return prev;
+    });
+  }, []);
+
+  const refreshSessions = useCallback(async () => {
+    if (!isAuthenticated) {
+      setSessions([]);
+      return;
+    }
+    setIsSessionsLoading(true);
+    try {
+      const res = await api.getSakhiSessions();
+      if (res.success && Array.isArray(res.data)) {
+        setSessions(res.data);
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setIsSessionsLoading(false);
+    }
+  }, [isAuthenticated]);
+
+  const hydrateFromSessionPayload = useCallback(
+    (data: any) => {
+      persistedSessionIdRef.current = data.id;
+      setActiveSessionId(data.id);
+      sessionMemoryRef.current = {
+        ...(data.sessionMemory || {}),
+        taskState: data.taskState || data.sessionMemory?.taskState,
+      };
+      if (Array.isArray(data.messages) && data.messages.length > 0) {
+        setMessages([
+          createWelcomeMessage(language),
+          ...data.messages.map((m: any) => ({
+            id: m.id,
+            sender: m.sender,
+            text: m.text,
+            attachment: m.attachment,
+            timestamp: m.createdAt
+              ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : '',
+          })),
+        ]);
+      } else {
+        setMessages([createWelcomeMessage(language)]);
+      }
+    },
+    [language]
+  );
+
   useEffect(() => {
     if (isAuthenticated && user) {
       refreshAssistantData();
+      refreshSessions();
       api
         .getSakhiSession()
         .then(res => {
           if (res.success && res.data) {
-            persistedSessionIdRef.current = res.data.id;
-            sessionMemoryRef.current = {
-              ...(res.data.sessionMemory || {}),
-              taskState: res.data.taskState || res.data.sessionMemory?.taskState,
-            };
-            if (Array.isArray(res.data.messages) && res.data.messages.length > 0) {
-              setMessages([
-                createWelcomeMessage(),
-                ...res.data.messages.map((m: any) => ({
-                  id: m.id,
-                  sender: m.sender,
-                  text: m.text,
-                  timestamp: m.createdAt
-                    ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                    : '',
-                })),
-              ]);
-            }
+            hydrateFromSessionPayload(res.data);
           }
         })
         .catch(() => {});
     } else {
       setContacts([]);
       setReminders([]);
+      setSessions([]);
+      setActiveSessionId(undefined);
       persistedSessionIdRef.current = undefined;
     }
-  }, [isAuthenticated, user?.id, refreshAssistantData]);
+  }, [isAuthenticated, user?.id, refreshAssistantData, refreshSessions]);
 
   // Execute confirmed pending action
   const confirmPendingAction = useCallback(() => {
@@ -529,6 +617,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         if (res.data?.sessionId) {
           persistedSessionIdRef.current = res.data.sessionId;
+          setActiveSessionId(res.data.sessionId);
         }
         if (res.data?.memoryPatch) {
           sessionMemoryRef.current = { ...sessionMemoryRef.current, ...res.data.memoryPatch };
@@ -538,10 +627,14 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         let extraStatusNote = '';
+        let spokenLangOverride: 'en' | 'kn' | null = null;
         const returnedActions: any[] = Array.isArray(res.data?.actions) ? res.data.actions : [];
 
         for (const act of returnedActions) {
-          if (act.type === 'navigate_app' && act.payload?.path) {
+          if (act.type === 'switch_language' && (act.payload?.language === 'kn' || act.payload?.language === 'en')) {
+            spokenLangOverride = act.payload.language;
+            setLanguage(act.payload.language);
+          } else if (act.type === 'navigate_app' && act.payload?.path) {
             navigate(act.payload.path);
           } else if (act.type === 'set_report_context' && act.payload?.reportId) {
             setActiveContext({ type: 'report', ...act.payload });
@@ -577,6 +670,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             act.type === 'confirm_agent_action' ||
             act.type === 'disambiguate_contact'
           ) {
+            if (act.type === 'confirm_call' && act.payload?.isEmergency && act.payload?.autoDial) {
+              launchPhoneDialer(act.payload.phone || '112');
+            }
             setPendingAction({
               id: Date.now().toString(),
               type: act.type,
@@ -598,8 +694,12 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
 
         setMessages(prev => [...prev, sakhiMsg]);
+        refreshSessions();
         const willSpeak = speakIfAllowed(replyText);
         voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
+        if (spokenLangOverride) {
+          // Language state updated above
+        }
       } catch (err: any) {
         console.warn('Sakhi chat error:', err);
         voiceActionsRef.current.notifyProcessingComplete?.(false);
@@ -661,7 +761,8 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const voiceActionsRef = useRef<{
     cancelListening?: () => void;
-    startQueryListening?: () => Promise<boolean> | void;
+    endVoiceSession?: () => void;
+    startQueryListening?: (startSession?: boolean) => Promise<boolean> | void;
     updateInteractionMode?: (mode: SakhiInteractionMode) => void;
     notifyProcessingComplete?: (willSpeak: boolean) => void;
   }>({});
@@ -727,8 +828,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         case 'end_conversation': {
           activeChatSeqRef.current += 1;
           stopSpeaking();
-          voiceActionsRef.current.cancelListening?.();
-          const goodbye = 'Take good care of your health. Goodbye!';
+          voiceActionsRef.current.endVoiceSession?.();
+          const goodbye =
+            language === 'kn'
+              ? 'ನಿಮ್ಮ ಆರೋಗ್ಯದ ಬಗ್ಗೆ ಕಾಳಜಿ ವಹಿಸಿ. ಧನ್ಯವಾದಗಳು!'
+              : 'Take good care of your health. Goodbye!';
           appendSakhiMessage(goodbye, true);
           setTimeout(() => setIsOpen(false), 2500);
           break;
@@ -751,6 +855,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const {
     canonicalState: canonicalVoiceState,
     voiceState,
+    isVoiceSessionActive,
     diagnostics: voiceDiagnostics,
     interactionMode,
     updateInteractionMode,
@@ -767,6 +872,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     startQueryListening,
     stopListening,
     cancelListening,
+    endVoiceSession,
     notifyProcessingComplete,
     resetVoicePipeline,
     requestMicPermission,
@@ -780,32 +886,53 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       stopSpeaking();
       setIsOpen(true);
       setWakeDetectedBanner(true);
+      setWaitingResponseNotice(false);
       setTimeout(() => setWakeDetectedBanner(false), 4000);
 
       if (!hasInlineQuery) {
-        appendSakhiMessage("I'm listening. How can I help?", false);
+        appendSakhiMessage(
+          language === 'kn' ? 'ನಾನು ಕೇಳುತ್ತಿದ್ದೇನೆ. ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?' : "I'm listening. How can I help?",
+          false
+        );
       }
     },
     onQueryCaptured: (capturedQuery, audit) => {
+      setWaitingResponseNotice(false);
       if (audit) {
         setLastTranscriptAudit(audit);
       }
       sendMessage(capturedQuery);
     },
     onTranscriptUnclear: clarificationPrompt => {
+      setWaitingResponseNotice(false);
       appendSakhiMessage(clarificationPrompt, true);
     },
     onVoiceCommand: handleVoiceCommand,
+    onWaitingPrompt: () => {
+      setWaitingResponseNotice(true);
+      if (waitingNoticeTimerRef.current) clearTimeout(waitingNoticeTimerRef.current);
+      waitingNoticeTimerRef.current = setTimeout(() => setWaitingResponseNotice(false), 4500);
+      const waitMsg =
+        language === 'kn' ? 'ನಿಮ್ಮ ಉತ್ತರಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದ್ದೇನೆ.' : 'Waiting for your response.';
+      const spoke = speakIfAllowed(waitMsg, () => {
+        if (!isVoiceMuted) return; // Unmuted TTS completion is handled by isSpeaking edge
+        voiceActionsRef.current.startQueryListening?.(false);
+      });
+      if (!spoke) {
+        voiceActionsRef.current.startQueryListening?.(false);
+      }
+    },
   });
 
   useEffect(() => {
     voiceActionsRef.current = {
       cancelListening,
+      endVoiceSession,
       startQueryListening,
       updateInteractionMode,
       notifyProcessingComplete,
     };
-  }, [cancelListening, startQueryListening, updateInteractionMode, notifyProcessingComplete]);
+  }, [cancelListening, endVoiceSession, startQueryListening, updateInteractionMode, notifyProcessingComplete]);
 
   const clearChat = useCallback(() => {
     activeChatSeqRef.current += 1;
@@ -820,17 +947,164 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setActiveTaskPlan(null);
     setAppointmentOptions([]);
     setConfirmedBooking(null);
+    setActiveContext(null);
     sessionMemoryRef.current = {};
-    setMessages([createWelcomeMessage()]);
+    setMessages([createWelcomeMessage(language)]);
     if (isAuthenticated) {
       api
         .resetSakhiSession()
         .then(res => {
-          if (res.success && res.data?.id) persistedSessionIdRef.current = res.data.id;
+          if (res.success && res.data?.id) {
+            persistedSessionIdRef.current = res.data.id;
+            setActiveSessionId(res.data.id);
+          }
+          refreshSessions();
         })
         .catch(() => {});
     }
-  }, [stopSpeaking, resetVoicePipeline, isAuthenticated]);
+  }, [stopSpeaking, resetVoicePipeline, isAuthenticated, language, refreshSessions]);
+
+  const startNewConversation = useCallback(async () => {
+    clearChat();
+  }, [clearChat]);
+
+  const selectSession = useCallback(
+    async (sessionId: string) => {
+      if (!isAuthenticated || !sessionId) return;
+      activeChatSeqRef.current += 1;
+      stopSpeaking();
+      setPendingAction(null);
+      setShowLocationPrompt(false);
+      setDiscoveryResult(null);
+      setActiveTaskPlan(null);
+      setAppointmentOptions([]);
+      setConfirmedBooking(null);
+      setIsLoading(true);
+      try {
+        const res = await api.getSakhiSession(sessionId);
+        if (res.success && res.data) {
+          hydrateFromSessionPayload(res.data);
+          const lastRep = res.data.sessionMemory?.lastReferencedReport;
+          if (lastRep?.reportId) {
+            setActiveContext({
+              type: 'report',
+              reportId: lastRep.reportId,
+              reportName: lastRep.reportName || 'Uploaded Report',
+              reportDate: lastRep.reportDate,
+            });
+          } else {
+            setActiveContext(null);
+          }
+        }
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [isAuthenticated, stopSpeaking, hydrateFromSessionPayload]
+  );
+
+  const deleteSession = useCallback(
+    async (sessionId: string) => {
+      if (!isAuthenticated || !sessionId) return;
+      try {
+        await api.deleteSakhiSession(sessionId);
+        setSessions(prev => prev.filter(s => s.id !== sessionId));
+        if (persistedSessionIdRef.current === sessionId) {
+          clearChat();
+        }
+      } catch {
+        // Non-fatal
+      }
+    },
+    [isAuthenticated, clearChat]
+  );
+
+  const uploadFileToSakhi = useCallback(
+    async (file: File, customPrompt?: string) => {
+      if (!file) return;
+      const trimmedPrompt = (customPrompt || '').trim();
+      const userLabel = trimmedPrompt
+        ? `${trimmedPrompt} (Attached: ${file.name})`
+        : language === 'kn'
+        ? `ದಯವಿಟ್ಟು ಈ ಫೈಲ್ ಅನ್ನು ವಿಶ್ಲೇಷಿಸಿ: ${file.name}`
+        : `Please analyze and explain this uploaded file: ${file.name}`;
+
+      const optimisticUserMsg: SakhiMessage = {
+        id: Date.now().toString() + '-u-file',
+        sender: 'user',
+        text: userLabel,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        attachment: {
+          fileName: file.name,
+          mimeType: file.type,
+          fileSize: file.size,
+        },
+      };
+
+      setMessages(prev => [...prev, optimisticUserMsg]);
+      setIsLoading(true);
+
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('language', language);
+        if (trimmedPrompt) formData.append('message', trimmedPrompt);
+        if (persistedSessionIdRef.current) formData.append('sessionId', persistedSessionIdRef.current);
+
+        const res = await api.uploadSakhiFile(formData);
+        if (res.data?.sessionId) {
+          persistedSessionIdRef.current = res.data.sessionId;
+          setActiveSessionId(res.data.sessionId);
+        }
+        if (res.data?.memoryPatch) {
+          sessionMemoryRef.current = { ...sessionMemoryRef.current, ...res.data.memoryPatch };
+        }
+        if (res.data?.reportContext) {
+          setActiveContext({
+            type: 'report',
+            ...res.data.reportContext,
+          });
+        }
+        if (res.data?.attachment) {
+          setMessages(prev =>
+            prev.map(m => (m.id === optimisticUserMsg.id ? { ...m, attachment: res.data.attachment } : m))
+          );
+        }
+
+        const replyText =
+          res.data?.reply ||
+          (language === 'kn'
+            ? 'ಫೈಲ್ ವಿಶ್ಲೇಷಣೆ ಪೂರ್ಣಗೊಂಡಿದೆ. ಈ ವರದಿಯ ಕುರಿತು ನೀವು ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು.'
+            : 'File analyzed. Feel free to ask follow-up questions about it.');
+
+        setMessages(prev => [
+          ...prev,
+          {
+            id: (Date.now() + 1).toString() + '-s-file',
+            sender: 'sakhi',
+            text: replyText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
+        refreshSessions();
+        speakIfAllowed(replyText);
+      } catch (err: any) {
+        setMessages(prev => [
+          ...prev,
+          {
+            id: (Date.now() + 1).toString() + '-err-file',
+            sender: 'sakhi',
+            text: err?.message || 'Failed to upload and analyze the selected file.',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            isError: true,
+          },
+        ]);
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [language, refreshSessions, speakIfAllowed]
+  );
 
   const clearDiscovery = useCallback(() => {
     setShowLocationPrompt(false);
@@ -1080,6 +1354,14 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isLoading,
         language,
         setLanguage,
+        sessions,
+        activeSessionId,
+        isSessionsLoading,
+        refreshSessions,
+        selectSession,
+        startNewConversation,
+        deleteSession,
+        uploadFileToSakhi,
         activeContext,
         clearActiveContext,
         wakeDetectedBanner,
@@ -1119,6 +1401,8 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         clearBookingConfirmation,
         canonicalVoiceState,
         voiceState,
+        isVoiceSessionActive,
+        waitingResponseNotice,
         voiceDiagnostics,
         interactionMode,
         updateInteractionMode,
@@ -1136,6 +1420,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         startQueryListening,
         stopListening,
         cancelListening,
+        endVoiceSession,
         requestMicPermission,
       }}
     >

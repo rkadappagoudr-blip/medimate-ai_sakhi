@@ -1,16 +1,22 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import multer from 'multer';
+import { v4 as uuidv4 } from 'uuid';
 import { authenticateToken, authenticateOptional } from '../middleware/auth.js';
+import { uploadSingle } from '../middleware/upload.js';
 import {
   handleSakhiAgent,
   explainReport,
+  generateReportSummary,
   getGeminiApiKey,
   getGeminiModel,
   SakhiReportContext,
 } from '../services/ai.js';
+import { extractDocumentTextAndConfidence } from '../services/documents.js';
 import {
   loadOrCreateSakhiSession,
+  listSakhiSessions,
+  deleteSakhiSession,
   persistSakhiTurn,
   resetSakhiSession,
   getUserMemories,
@@ -19,7 +25,7 @@ import {
   getAuditLogsForUser,
 } from '../services/agent/auditAndMemoryService.js';
 import { transcribeAudioWithGemini } from '../services/speech.js';
-import { queryOne } from '../db/helpers.js';
+import { queryOne, execute } from '../db/helpers.js';
 import { getUploadDir } from '../config/env.js';
 
 const router = Router();
@@ -165,9 +171,29 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
         ? agentResult.reply
         : `⚠️ **EMERGENCY NOTICE**: If you or someone with you is experiencing severe symptoms like chest pain, severe breathing difficulty, or unconsciousness, please call **112** (Emergency in India) or visit the nearest emergency room immediately!\n\n` +
           agentResult.reply;
+      const hasEmergencyCallAction = agentResult.actions.some(
+        a => a.type === 'confirm_call' && a.payload?.isEmergency
+      );
+      const updatedActions = hasEmergencyCallAction
+        ? agentResult.actions
+        : [
+            ...agentResult.actions,
+            {
+              type: 'confirm_call' as const,
+              requiresConfirmation: true,
+              label: 'Call Emergency Services (112)',
+              payload: {
+                name: 'India Emergency Services (112)',
+                phone: '112',
+                relation: 'National Emergency Helpline',
+                isEmergency: true,
+              },
+            },
+          ];
       agentResult = {
         ...agentResult,
         reply: updatedReply,
+        actions: updatedActions,
         memoryPatch: {
           ...agentResult.memoryPatch,
           discoveryState: {
@@ -287,6 +313,195 @@ router.get('/status', (_req: Request, res: Response): void => {
       hasCustomKey: hasGeminiKey,
     },
   });
+});
+
+// Upload image, PDF, DOC, DOCX, or TXT directly in Sakhi chat for OCR + AI analysis
+router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ success: false, error: 'Please select an image, PDF, or document file to upload.' });
+      return;
+    }
+
+    const userId = req.user!.userId;
+    const lang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
+    const customPrompt = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const requestedSessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : undefined;
+
+    const documentId = uuidv4();
+    const reportId = uuidv4();
+    const originalName = req.file.originalname || req.file.filename;
+    const uploadDir = getUploadDir();
+    const filePath = path.resolve(uploadDir, req.file.filename);
+
+    execute(
+      `INSERT INTO documents (id, patient_id, file_name, original_name, category, mime_type, file_size, processing_status)
+       VALUES (?, ?, ?, ?, 'lab_report', ?, ?, 'processing')`,
+      [documentId, userId, req.file.filename, originalName, req.file.mimetype, req.file.size]
+    );
+
+    const { extractedText, ocrConfidence } = await extractDocumentTextAndConfidence(filePath, req.file.mimetype);
+
+    execute(
+      `UPDATE documents SET extracted_text = ?, processing_status = 'completed' WHERE id = ?`,
+      [extractedText, documentId]
+    );
+
+    const { summary, findings } = await generateReportSummary(extractedText, originalName, {
+      filePath,
+      mimeType: req.file.mimetype,
+      ocrConfidence,
+      language: lang,
+    });
+
+    execute(
+      `INSERT INTO medical_reports (
+         id, patient_id, document_id, report_name, category, report_date,
+         extracted_text, ai_summary, findings, processing_status
+       ) VALUES (?, ?, ?, ?, 'lab_report', date('now'), ?, ?, ?, 'completed')`,
+      [reportId, userId, documentId, originalName, extractedText, summary, findings]
+    );
+
+    const reportContext: SakhiReportContext = {
+      reportId,
+      reportName: originalName,
+      category: 'lab_report',
+      reportDate: new Date().toISOString().split('T')[0],
+      extractedText,
+      aiSummary: summary,
+      findings,
+      inlineFilePath: filePath,
+      inlineMimeType: req.file.mimetype,
+    };
+
+    const user = queryOne('SELECT full_name FROM users WHERE id = ?', [userId]);
+    const persistedSession = loadOrCreateSakhiSession(userId, requestedSessionId);
+
+    const userDisplayMessage = customPrompt
+      ? `${customPrompt} (Attached: ${originalName})`
+      : lang === 'kn'
+      ? `ದಯವಿಟ್ಟು ಈ ಫೈಲ್ ಅನ್ನು ವಿಶ್ಲೇಷಿಸಿ: ${originalName}`
+      : `Please analyze and explain this uploaded file: ${originalName}`;
+
+    let replyText = '';
+    let actions: any[] = [
+      {
+        type: 'set_report_context',
+        label: originalName,
+        payload: {
+          reportId,
+          reportName: originalName,
+          category: 'lab_report',
+          reportDate: reportContext.reportDate,
+          extractedText,
+          aiSummary: summary,
+          findings,
+        },
+      },
+    ];
+    let toolsUsed: string[] = ['sakhi_document_upload'];
+    let memoryPatch: Record<string, any> = {
+      lastReferencedReport: {
+        reportId,
+        reportName: originalName,
+        reportDate: reportContext.reportDate,
+      },
+    };
+
+    if (customPrompt) {
+      const agentResult = await handleSakhiAgent(customPrompt, {
+        userId,
+        activeRole: req.user!.activeRole,
+        patientName: user?.full_name,
+        language: lang,
+        history: persistedSession.messages.slice(-8).map(m => ({ sender: m.sender, text: m.text })),
+        report: reportContext,
+        sessionMemory: { ...(persistedSession.sessionMemory || {}), ...memoryPatch },
+      });
+      replyText = agentResult.reply;
+      actions = [...actions, ...agentResult.actions];
+      toolsUsed = [...toolsUsed, ...(agentResult.toolsUsed || [])];
+      memoryPatch = { ...memoryPatch, ...(agentResult.memoryPatch || {}) };
+    } else {
+      replyText =
+        lang === 'kn'
+          ? `📄 **ಅಪ್‌ಲೋಡ್ ವಿಶ್ಲೇಷಣೆ: ${originalName}**\n\n**ಸರಳ ವಿವರಣೆ:**\n${summary}\n\n**ಪ್ರಮುಖ ಅಂಶಗಳು:**\n${findings}\n\n*ಈ ಫೈಲ್ ಬಗ್ಗೆ ನೀವು ಕನ್ನಡ ಅಥವಾ ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ ಇನ್ನಷ್ಟು ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು.*`
+          : `📄 **Analysis of ${originalName}**\n\n**Summary:**\n${summary}\n\n**Key Extracted Findings:**\n${findings}\n\n*You can ask follow-up questions about this file anytime.*`;
+    }
+
+    const attachmentMeta = {
+      documentId,
+      reportId,
+      fileName: originalName,
+      mimeType: req.file.mimetype,
+      fileSize: req.file.size,
+    };
+
+    const updatedSessionMemory = {
+      ...(persistedSession.sessionMemory || {}),
+      ...memoryPatch,
+    };
+
+    persistSakhiTurn({
+      sessionId: persistedSession.id,
+      userId,
+      userMessage: userDisplayMessage,
+      sakhiReply: replyText,
+      taskState: persistedSession.taskState,
+      sessionMemory: updatedSessionMemory,
+      toolsUsed,
+      attachment: attachmentMeta,
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        sessionId: persistedSession.id,
+        userMessage: userDisplayMessage,
+        reply: replyText,
+        attachment: attachmentMeta,
+        reportContext: {
+          reportId,
+          reportName: originalName,
+          category: 'lab_report',
+          reportDate: reportContext.reportDate,
+          extractedText,
+          aiSummary: summary,
+          findings,
+        },
+        actions,
+        memoryPatch,
+        toolsUsed,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Sakhi Upload Error]:', error);
+    res.status(500).json({ success: false, error: error?.message || 'Failed to upload and analyze file' });
+  }
+});
+
+// List all previous Sakhi conversation sessions for the user
+router.get('/sessions', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const sessions = listSakhiSessions(req.user!.userId);
+    res.json({ success: true, data: sessions });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to list previous conversations' });
+  }
+});
+
+// Delete a previous Sakhi conversation session
+router.delete('/sessions/:id', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const ok = deleteSakhiSession(req.user!.userId, req.params.id);
+    if (!ok) {
+      res.status(404).json({ success: false, error: 'Conversation not found' });
+      return;
+    }
+    res.json({ success: true });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to delete conversation' });
+  }
 });
 
 // Load persisted conversation session, task state & user memory (authenticated)

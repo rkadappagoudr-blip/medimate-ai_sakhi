@@ -132,12 +132,22 @@ export async function runSmartClinicDiscovery(
   const specialtyInfo = classifyMedicalSpecialty(input.symptoms || '', input.specialty);
   const travelMode: TravelMode = input.travelMode || 'driving';
 
-  // 5. Discover Nearby Clinics
-  const { candidates, placesProvider, warnings } = await discoverNearbyClinics({
+  // 5. Discover Nearby Clinics (with automatic distance extension & actual-location fallback)
+  const {
+    candidates,
+    placesProvider,
+    warnings,
+    searchedRadiusMeters,
+    expandedSearch,
+    fallbackUsed,
+  } = await discoverNearbyClinics({
     lat: resolvedLocation.lat,
     lng: resolvedLocation.lng,
     specialty: specialtyInfo.specialty,
     radiusMeters: input.radiusMeters ?? 6000,
+    locationCity: resolvedLocation.city,
+    locationPincode: resolvedLocation.pincode,
+    locationLabel: resolvedLocation.label,
     externalProviderOverride: input.externalDirectoryOverride,
     includeInternalDb: input.includeInternalDb,
   });
@@ -151,11 +161,14 @@ export async function runSmartClinicDiscovery(
         specialtyDisclaimer: specialtyInfo.disclaimer,
         location: resolvedLocation,
         travelMode,
+        searchRadiusKm: Math.round(searchedRadiusMeters / 1000),
+        expandedSearch,
+        fallbackUsed,
         recommendations: buildClinicRecommendations([], specialtyInfo.specialty),
         clinics: [],
         warnings: [
           ...warnings,
-          `No suitable ${specialtyInfo.specialty} clinics were found near ${resolvedLocation.label}. Try expanding your search area or entering a nearby major locality.`,
+          `No suitable ${specialtyInfo.specialty} clinics were found near ${resolvedLocation.label} (searched up to ${Math.round(searchedRadiusMeters / 1000)} km). Try entering a nearby major locality.`,
         ],
         providerInfo: {
           placesProvider,
@@ -254,6 +267,9 @@ export async function runSmartClinicDiscovery(
       specialtyDisclaimer: specialtyInfo.disclaimer,
       location: resolvedLocation,
       travelMode,
+      searchRadiusKm: Math.round(searchedRadiusMeters / 1000),
+      expandedSearch,
+      fallbackUsed,
       recommendations,
       clinics: enrichedClinics,
       warnings,

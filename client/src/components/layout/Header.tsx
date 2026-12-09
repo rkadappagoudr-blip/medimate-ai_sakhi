@@ -15,10 +15,12 @@ import {
   AlertCircle,
   Loader2,
   RefreshCw,
+  PhoneCall,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
 import { api } from '../../services/api';
+import { launchPhoneDialer } from '../../services/platformActions';
 import { Logo } from '../Logo';
 
 interface NotificationItem {
@@ -243,6 +245,17 @@ export const Header: React.FC = () => {
       </div>
 
       <div className="flex items-center gap-3">
+        {/* Real 112 Emergency Dialer */}
+        <a
+          href="tel:112"
+          onClick={() => launchPhoneDialer('112')}
+          title="Call Emergency Helpline 112"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-xs transition-colors"
+        >
+          <PhoneCall className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">SOS 112</span>
+        </a>
+
         {/* Read-Aloud / Voice Assistance Quick Toggle */}
         <button
           onClick={() => updatePreferences({ enableReadAloud: !preferences.enableReadAloud })}

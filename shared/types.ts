@@ -401,6 +401,9 @@ export interface DiscoverySearchResult {
   specialtyDisclaimer: string;
   location: DiscoveryLocation;
   travelMode: TravelMode;
+  searchRadiusKm?: number;
+  expandedSearch?: boolean;
+  fallbackUsed?: boolean;
   recommendations: {
     bestOverall: ClinicRecommendation;
     mostAffordable: ClinicRecommendation;

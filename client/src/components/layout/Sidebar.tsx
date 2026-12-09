@@ -13,8 +13,10 @@ import {
   Users,
   Activity,
   Sparkles,
+  MapPin,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { launchPhoneDialer } from '../../services/platformActions';
 
 export const Sidebar: React.FC = () => {
   const { user } = useAuth();
@@ -28,6 +30,7 @@ export const Sidebar: React.FC = () => {
     { label: 'Medicines', path: '/patient/medications', icon: Pill },
     { label: 'Appointments', path: '/patient/appointments', icon: Calendar },
     { label: 'Consult a Doctor', path: '/patient/consult', icon: Stethoscope },
+    { label: 'Nearby Clinics Map', path: '/patient/clinic-map', icon: MapPin },
     { label: 'Diet & Nutrition', path: '/patient/diet', icon: Apple },
     { label: 'My Guardians', path: '/patient/guardians', icon: ShieldCheck },
     { label: 'Sakhi AI Assistant', path: '/patient/sakhi', icon: Sparkles },
@@ -89,9 +92,13 @@ export const Sidebar: React.FC = () => {
             <span className="w-2 h-2 rounded-full bg-[#26A69A] animate-pulse"></span>
             MediMate 24/7 Clinical Care
           </div>
-          <p className="text-[11px] font-semibold text-rose-600 mt-1 flex items-center justify-center gap-1">
+          <a
+            href="tel:112"
+            onClick={() => launchPhoneDialer('112')}
+            className="mt-1.5 w-full py-1.5 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+          >
             <span>🚨 Emergency: Call 112</span>
-          </p>
+          </a>
         </div>
       </div>
     </aside>

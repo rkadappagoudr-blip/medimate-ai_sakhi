@@ -50,6 +50,9 @@ export interface ExternalClinicDirectoryProvider {
     specialty: string;
     googleKeyword: string;
     osmTags: string[];
+    allowGeneralFallback?: boolean;
+    locationCity?: string;
+    locationLabel?: string;
   }): Promise<RawClinicCandidate[]>;
 }
 
@@ -78,8 +81,18 @@ function queryMediMateDatabaseClinics(
   lat: number,
   lng: number,
   specialty: string,
-  maxSearchRadiusKm = 30
+  options: {
+    maxSearchRadiusKm?: number;
+    locationCity?: string;
+    locationPincode?: string;
+    includeOnlineAvailable?: boolean;
+    allowAnySpecialty?: boolean;
+  } = {}
 ): RawClinicCandidate[] {
+  const maxSearchRadiusKm = options.maxSearchRadiusKm ?? 30;
+  const targetCity = (options.locationCity || '').trim().toLowerCase();
+  const targetPincode = (options.locationPincode || '').trim();
+
   const rows = query(`
     SELECT
       u.id as user_id,
@@ -92,6 +105,7 @@ function queryMediMateDatabaseClinics(
       dp.experience,
       dp.consultation_fee,
       dp.is_verified,
+      dp.available_for_online,
       dp.latitude,
       dp.longitude,
       dp.city,
@@ -107,8 +121,15 @@ function queryMediMateDatabaseClinics(
   for (const r of rows) {
     if (typeof r.latitude !== 'number' || typeof r.longitude !== 'number') continue;
     const dist = approxGeoDistanceKm(lat, lng, r.latitude, r.longitude);
-    if (dist > maxSearchRadiusKm) continue;
-    if (!specialtyMatchesDoctor(specialty, r.specialization)) continue;
+    const rowCity = String(r.city || '').toLowerCase();
+    const rowAddr = String(r.clinic_address || '').toLowerCase();
+    const cityMatches =
+      Boolean(targetCity) && (rowCity.includes(targetCity) || targetCity.includes(rowCity) || rowAddr.includes(targetCity));
+    const pincodeMatches = Boolean(targetPincode) && String(r.pincode || '').trim() === targetPincode;
+    const onlineFallback = Boolean(options.includeOnlineAvailable && r.available_for_online);
+
+    if (dist > maxSearchRadiusKm && !cityMatches && !pincodeMatches && !onlineFallback) continue;
+    if (!options.allowAnySpecialty && !specialtyMatchesDoctor(specialty, r.specialization)) continue;
 
     candidates.push({
       id: `medimate-${r.user_id}`,
@@ -147,9 +168,17 @@ async function searchGooglePlaces(params: {
   radiusMeters: number;
   specialty: string;
   googleKeyword: string;
+  allowGeneralFallback?: boolean;
+  locationLabel?: string;
 }): Promise<RawClinicCandidate[]> {
   const apiKey = getGoogleMapsApiKey();
   if (!apiKey) return [];
+
+  const textQuery = params.allowGeneralFallback
+    ? params.locationLabel
+      ? `hospital or medical clinic near ${params.locationLabel}`
+      : 'hospital medical clinic'
+    : params.googleKeyword;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
@@ -163,7 +192,7 @@ async function searchGooglePlaces(params: {
           'places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.regularOpeningHours,places.websiteUri,places.primaryType,places.types,places.photos',
       },
       body: JSON.stringify({
-        textQuery: params.googleKeyword,
+        textQuery,
         locationBias: {
           circle: {
             center: { latitude: params.lat, longitude: params.lng },
@@ -291,8 +320,9 @@ async function searchOpenStreetMapClinics(params: {
   lng: number;
   radiusMeters: number;
   specialty: string;
+  allowGeneralFallback?: boolean;
 }): Promise<RawClinicCandidate[]> {
-  const r = Math.min(params.radiusMeters, 15000);
+  const r = Math.min(params.radiusMeters, 50000);
   const overpassQuery = `
     [out:json][timeout:10];
     (
@@ -327,7 +357,7 @@ async function searchOpenStreetMapClinics(params: {
       const tags: Record<string, string> = el.tags || {};
       const name = (tags.name || '').trim();
       if (!name) continue;
-      if (!isOsmFacilitySuitable(tags, params.specialty)) continue;
+      if (!params.allowGeneralFallback && !isOsmFacilitySuitable(tags, params.specialty)) continue;
 
       const elLat = typeof el.lat === 'number' ? el.lat : Number(el.center?.lat);
       const elLng = typeof el.lon === 'number' ? el.lon : Number(el.center?.lon);
@@ -394,60 +424,10 @@ async function searchOpenStreetMapClinics(params: {
   }
 }
 
-export async function discoverNearbyClinics(params: {
-  lat: number;
-  lng: number;
-  specialty: string;
-  radiusMeters?: number;
-  externalProviderOverride?: ExternalClinicDirectoryProvider;
-  includeInternalDb?: boolean;
-}): Promise<{
-  candidates: RawClinicCandidate[];
-  placesProvider: 'google_places' | 'openstreetmap';
-  warnings: string[];
-}> {
-  const radiusMeters = params.radiusMeters ?? 6000;
-  const warnings: string[] = [];
-  const cls = classifyMedicalSpecialty('', params.specialty);
-
-  const internalCandidates =
-    params.includeInternalDb === false ? [] : queryMediMateDatabaseClinics(params.lat, params.lng, cls.specialty);
-
-  const googleKey = getGoogleMapsApiKey();
-  const placesProvider: 'google_places' | 'openstreetmap' = googleKey ? 'google_places' : 'openstreetmap';
-
-  let externalCandidates: RawClinicCandidate[] = [];
-  try {
-    if (params.externalProviderOverride) {
-      externalCandidates = await params.externalProviderOverride.searchNearby({
-        lat: params.lat,
-        lng: params.lng,
-        radiusMeters,
-        specialty: cls.specialty,
-        googleKeyword: cls.googleSearchKeyword,
-        osmTags: cls.osmSearchTags,
-      });
-    } else if (googleKey) {
-      externalCandidates = await searchGooglePlaces({
-        lat: params.lat,
-        lng: params.lng,
-        radiusMeters,
-        specialty: cls.specialty,
-        googleKeyword: cls.googleSearchKeyword,
-      });
-    } else {
-      externalCandidates = await searchOpenStreetMapClinics({
-        lat: params.lat,
-        lng: params.lng,
-        radiusMeters,
-        specialty: cls.specialty,
-      });
-    }
-  } catch {
-    warnings.push('External clinic directory could not be reached right now.');
-  }
-
-  // Merge without duplicating same clinic name near same coordinates
+function mergeClinicCandidates(
+  internalCandidates: RawClinicCandidate[],
+  externalCandidates: RawClinicCandidate[]
+): RawClinicCandidate[] {
   const merged: RawClinicCandidate[] = [...internalCandidates];
   for (const ext of externalCandidates) {
     const duplicate = merged.some(
@@ -459,10 +439,141 @@ export async function discoverNearbyClinics(params: {
       merged.push(ext);
     }
   }
+  return merged;
+}
+
+export async function discoverNearbyClinics(params: {
+  lat: number;
+  lng: number;
+  specialty: string;
+  radiusMeters?: number;
+  locationCity?: string;
+  locationPincode?: string;
+  locationLabel?: string;
+  externalProviderOverride?: ExternalClinicDirectoryProvider;
+  includeInternalDb?: boolean;
+}): Promise<{
+  candidates: RawClinicCandidate[];
+  placesProvider: 'google_places' | 'openstreetmap';
+  warnings: string[];
+  searchedRadiusMeters: number;
+  expandedSearch: boolean;
+  fallbackUsed: boolean;
+}> {
+  const initialRadius = params.radiusMeters ?? 6000;
+  const warnings: string[] = [];
+  const cls = classifyMedicalSpecialty('', params.specialty);
+  const googleKey = getGoogleMapsApiKey();
+  const placesProvider: 'google_places' | 'openstreetmap' = googleKey ? 'google_places' : 'openstreetmap';
+
+  const runSearchPass = async (
+    radiusMeters: number,
+    options: { allowGeneralFallback?: boolean; includeOnlineAvailable?: boolean; allowAnySpecialty?: boolean } = {}
+  ): Promise<RawClinicCandidate[]> => {
+    const internalMaxKm = Math.max(30, Math.round(radiusMeters / 1000));
+    const internalCandidates =
+      params.includeInternalDb === false
+        ? []
+        : queryMediMateDatabaseClinics(params.lat, params.lng, cls.specialty, {
+            maxSearchRadiusKm: internalMaxKm,
+            locationCity: params.locationCity,
+            locationPincode: params.locationPincode,
+            includeOnlineAvailable: options.includeOnlineAvailable,
+            allowAnySpecialty: options.allowAnySpecialty,
+          });
+
+    let externalCandidates: RawClinicCandidate[] = [];
+    try {
+      if (params.externalProviderOverride) {
+        externalCandidates = await params.externalProviderOverride.searchNearby({
+          lat: params.lat,
+          lng: params.lng,
+          radiusMeters,
+          specialty: cls.specialty,
+          googleKeyword: cls.googleSearchKeyword,
+          osmTags: cls.osmSearchTags,
+          allowGeneralFallback: options.allowGeneralFallback,
+          locationCity: params.locationCity,
+          locationLabel: params.locationLabel,
+        });
+      } else if (googleKey) {
+        externalCandidates = await searchGooglePlaces({
+          lat: params.lat,
+          lng: params.lng,
+          radiusMeters,
+          specialty: cls.specialty,
+          googleKeyword: cls.googleSearchKeyword,
+          allowGeneralFallback: options.allowGeneralFallback,
+          locationLabel: params.locationLabel,
+        });
+      } else {
+        externalCandidates = await searchOpenStreetMapClinics({
+          lat: params.lat,
+          lng: params.lng,
+          radiusMeters,
+          specialty: cls.specialty,
+          allowGeneralFallback: options.allowGeneralFallback,
+        });
+      }
+    } catch {
+      if (!warnings.includes('External clinic directory could not be reached right now.')) {
+        warnings.push('External clinic directory could not be reached right now.');
+      }
+    }
+
+    return mergeClinicCandidates(internalCandidates, externalCandidates);
+  };
+
+  // Stage 1: Initial nearby specialty search
+  let searchedRadiusMeters = initialRadius;
+  let expandedSearch = false;
+  let fallbackUsed = false;
+  let merged = await runSearchPass(initialRadius);
+
+  // Stage 2: Automatically extend search distance if nothing found nearby
+  if (merged.length === 0) {
+    const expansionRadii = [15000, 30000, 50000].filter(r => r > initialRadius);
+    for (const nextRadius of expansionRadii) {
+      const nextMerged = await runSearchPass(nextRadius);
+      searchedRadiusMeters = nextRadius;
+      if (nextMerged.length > 0) {
+        merged = nextMerged;
+        expandedSearch = true;
+        warnings.push(
+          `No ${cls.specialty} clinics were found within ${Math.round(initialRadius / 1000)} km. Extended search distance to ${Math.round(nextRadius / 1000)} km.`
+        );
+        break;
+      }
+    }
+  }
+
+  // Stage 3: Broaden to actual-location general hospitals/clinics and available MediMate doctors
+  if (merged.length === 0) {
+    const fallbackRadius = Math.max(searchedRadiusMeters, 50000);
+    const fallbackMerged = await runSearchPass(fallbackRadius, {
+      allowGeneralFallback: true,
+      includeOnlineAvailable: true,
+      allowAnySpecialty: true,
+    });
+    if (fallbackMerged.length > 0) {
+      merged = fallbackMerged;
+      searchedRadiusMeters = fallbackRadius;
+      expandedSearch = true;
+      fallbackUsed = true;
+      warnings.push(
+        `No dedicated ${cls.specialty} clinics were found within ${Math.round(fallbackRadius / 1000)} km. Showing available hospitals/clinics near ${
+          params.locationLabel || params.locationCity || 'your location'
+        } and online-available MediMate doctors.`
+      );
+    }
+  }
 
   return {
     candidates: merged,
     placesProvider,
     warnings,
+    searchedRadiusMeters,
+    expandedSearch,
+    fallbackUsed,
   };
 }

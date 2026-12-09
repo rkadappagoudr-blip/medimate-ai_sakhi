@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticateOptional, authenticateToken } from '../middleware/auth.js';
 import {
   analyzePatientRequirement,
+  findNextAvailableSlots,
   getDoctorAvailableSlotsForDate,
   getGoogleMapsApiKey,
   reverseGeocodeCoordinates,
@@ -23,7 +24,7 @@ const searchSchema = z.object({
   lng: z.number().optional(),
   manualQuery: z.string().max(250).optional(),
   travelMode: z.enum(['driving', 'walking', 'two_wheeler']).optional(),
-  radiusMeters: z.number().min(1000).max(25000).optional(),
+  radiusMeters: z.number().min(1000).max(50000).optional(),
 });
 
 const bookSchema = z.object({
@@ -149,10 +150,34 @@ router.get('/slots/:doctorId/:date', authenticateOptional, (req: Request, res: R
       res.status(400).json({ success: false, error: 'Date must be in YYYY-MM-DD format.' });
       return;
     }
+    const autoNext = req.query.autoNext === '1' || req.query.autoNext === 'true';
     const result = getDoctorAvailableSlotsForDate(doctorId, date);
-    res.json({ success: true, data: result });
+    const hasOpen = result.doctorHasSchedule && result.slots.some(s => s.available);
+    if (autoNext && !hasOpen) {
+      const next = findNextAvailableSlots(doctorId, date, new Date(), 7);
+      if (next) {
+        res.json({
+          success: true,
+          data: {
+            slots: next.slots,
+            doctorHasSchedule: true,
+            resolvedDate: next.date,
+            shiftedFromRequestedDate: next.date !== date,
+          },
+        });
+        return;
+      }
+    }
+    res.json({
+      success: true,
+      data: {
+        ...result,
+        resolvedDate: date,
+        shiftedFromRequestedDate: false,
+      },
+    });
   } catch {
-    res.status(500).json({ success: false, error: 'Failed to fetch live appointment slots.' });
+    res.status(500).json({ success: false, error: 'Failed to fetch slots.' });
   }
 });
 

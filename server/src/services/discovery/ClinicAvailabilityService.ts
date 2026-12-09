@@ -209,6 +209,34 @@ export function getDoctorAvailableSlotsForDate(
   return { slots, doctorHasSchedule: true };
 }
 
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().split('T')[0];
+}
+
+export function findNextAvailableSlots(
+  doctorId: string,
+  fromDateStr: string,
+  now = new Date(),
+  maxDaysLookahead = 7
+): {
+  date: string;
+  slots: Array<{ time: string; available: boolean }>;
+  openSlots: Array<{ time: string; available: boolean }>;
+} | null {
+  for (let offset = 0; offset <= maxDaysLookahead; offset++) {
+    const candidateDate = addDaysToIsoDate(fromDateStr, offset);
+    const { slots, doctorHasSchedule } = getDoctorAvailableSlotsForDate(doctorId, candidateDate, now);
+    if (!doctorHasSchedule) continue;
+    const openSlots = slots.filter(s => s.available);
+    if (openSlots.length > 0) {
+      return { date: candidateDate, slots, openSlots };
+    }
+  }
+  return null;
+}
+
 export function evaluateClinicAvailability(
   candidate: RawClinicCandidate,
   now = new Date()
@@ -232,35 +260,37 @@ export function evaluateClinicAvailability(
     );
 
     const openSlots = slots.filter(s => s.available);
-    if (!doctorHasSchedule) {
+    if (doctorHasSchedule && openSlots.length > 0) {
       return {
         clinicOpenStatus,
         operatingHoursText: candidate.operatingHoursText,
-        doctorAvailabilityStatus: 'unavailable',
-        appointmentSlotStatus: 'no_slots',
-        availableSlotsCount: 0,
-        nextAvailableSlot: null,
+        doctorAvailabilityStatus: 'available',
+        appointmentSlotStatus: 'slots_available',
+        availableSlotsCount: openSlots.length,
+        nextAvailableSlot: `${istNow.dateStr} ${openSlots[0].time}`,
       };
     }
 
-    if (openSlots.length === 0) {
+    // Look ahead across the next 7 days if today's slots have passed or are full
+    const upcoming = findNextAvailableSlots(candidate.doctorId, addDaysToIsoDate(istNow.dateStr, 1), now, 6);
+    if (upcoming) {
       return {
         clinicOpenStatus,
         operatingHoursText: candidate.operatingHoursText,
-        doctorAvailabilityStatus: 'unavailable',
-        appointmentSlotStatus: 'no_slots',
-        availableSlotsCount: 0,
-        nextAvailableSlot: null,
+        doctorAvailabilityStatus: 'available',
+        appointmentSlotStatus: 'slots_available',
+        availableSlotsCount: upcoming.openSlots.length,
+        nextAvailableSlot: `${upcoming.date} ${upcoming.openSlots[0].time}`,
       };
     }
 
     return {
       clinicOpenStatus,
       operatingHoursText: candidate.operatingHoursText,
-      doctorAvailabilityStatus: 'available',
-      appointmentSlotStatus: 'slots_available',
-      availableSlotsCount: openSlots.length,
-      nextAvailableSlot: `${istNow.dateStr} ${openSlots[0].time}`,
+      doctorAvailabilityStatus: 'unavailable',
+      appointmentSlotStatus: 'no_slots',
+      availableSlotsCount: 0,
+      nextAvailableSlot: null,
     };
   }
 

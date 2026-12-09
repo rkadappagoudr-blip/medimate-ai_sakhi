@@ -164,6 +164,11 @@ export const api = {
   explainReportWithSakhi: (reportId: string) => request<any>(`/sakhi/explain-report/${reportId}`, { method: 'POST' }),
   getSakhiSession: (sessionId?: string) =>
     request<any>(`/sakhi/session${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
+  getSakhiSessions: () => request<any>('/sakhi/sessions'),
+  deleteSakhiSession: (sessionId: string) =>
+    request<any>(`/sakhi/sessions/${sessionId}`, { method: 'DELETE' }),
+  uploadSakhiFile: (formData: FormData) =>
+    request<any>('/sakhi/upload', { method: 'POST', body: formData }),
   resetSakhiSession: () => request<any>('/sakhi/session/reset', { method: 'POST' }),
   getSakhiAuditLogs: () => request<any>('/sakhi/audit-logs'),
 
@@ -197,9 +202,10 @@ export const api = {
     lng?: number;
     manualQuery?: string;
     travelMode?: 'driving' | 'walking' | 'two_wheeler';
+    radiusMeters?: number;
   }) => request<any>('/discovery/search', { method: 'POST', body: JSON.stringify(data) }),
-  getDiscoverySlots: (doctorId: string, date: string) =>
-    request<any>(`/discovery/slots/${doctorId}/${date}`),
+  getDiscoverySlots: (doctorId: string, date: string, autoNext = false) =>
+    request<any>(`/discovery/slots/${doctorId}/${date}${autoNext ? '?autoNext=1' : ''}`),
   bookDiscoveredAppointment: (data: any) =>
     request<any>('/discovery/book', { method: 'POST', body: JSON.stringify(data) }),
 };

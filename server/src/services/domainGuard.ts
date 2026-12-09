@@ -153,6 +153,7 @@ const HEALTHCARE_SIGNALS = [
   'dermatologist', 'dentist', 'ophthalmologist', 'cardiologist', 'orthopedic', 'orthopaedic', 'ent',
   'psychiatrist', 'psychologist', 'pediatrician', 'gynecologist', 'gastroenterologist',
   'skin', 'acne', 'pimples', 'vision', 'pincode', 'pin code', 'locality', 'book appointment', 'book a doctor', 'book doctor', 'book clinic', 'book a specialist', 'nearby',
+  'kannada', 'english', 'language', 'upload', 'pdf', 'document', 'image', 'photo', 'file',
 ];
 
 /**
@@ -161,6 +162,7 @@ const HEALTHCARE_SIGNALS = [
 export function classifyMessageDomain(
   message: string,
   context?: {
+    language?: 'en' | 'kn';
     hasActiveReport?: boolean;
     hasActiveConsultation?: boolean;
     hasActiveDiscovery?: boolean;
@@ -170,13 +172,16 @@ export function classifyMessageDomain(
 ): DomainClassification {
   const raw = (message || '').trim();
   const q = raw.toLowerCase();
+  const isKannada = context?.language === 'kn';
 
   // 1. Ambiguous / Empty / Unclear Audio Fragments (Unicode-safe so Kannada letters never match punctuation)
   if (!q || q.length < 2 || /^[^\p{L}\p{N}]+$/u.test(q) || /^(uh+|um+|hmm+|er+|ah+)$/i.test(q)) {
     return {
       category: 'AMBIGUOUS_OR_UNCLEAR',
       reason: 'empty_or_filler',
-      fixedResponse: "Sorry, I didn't catch that properly. Could you please repeat what you said?",
+      fixedResponse: isKannada
+        ? 'ಕ್ಷಮಿಸಿ, ನನಗೆ ಸ್ಪಷ್ಟವಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಆರೋಗ್ಯ ಪ್ರಶ್ನೆಯನ್ನು ಮತ್ತೊಮ್ಮೆ ತಿಳಿಸಿ.'
+        : "Sorry, I didn't catch that properly. Could you please repeat what you said?",
     };
   }
 
@@ -204,8 +209,9 @@ export function classifyMessageDomain(
     return {
       category: 'HEALTH_SMALL_TALK',
       reason: 'greeting_how_are_you',
-      fixedResponse:
-        "I'm Sakhi, your AI healthcare companion. I'm here to help you with health-related questions and concerns. Is there anything about your health I can help you with today?",
+      fixedResponse: isKannada
+        ? 'ನಮಸ್ಕಾರ! ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ನಿಮ್ಮ ಆರೋಗ್ಯ, ಔಷಧಿಗಳು ಅಥವಾ ವರದಿಗಳ ಬಗ್ಗೆ ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?'
+        : "I'm Sakhi, your AI healthcare companion. I'm here to help you with health-related questions and concerns. Is there anything about your health I can help you with today?",
     };
   }
 
@@ -217,8 +223,9 @@ export function classifyMessageDomain(
     return {
       category: 'HEALTH_SMALL_TALK',
       reason: 'greeting_identity',
-      fixedResponse:
-        "Hello! I'm Sakhi, your AI healthcare companion. I can help you understand symptoms, medications, medical reports, nutrition, mental well-being, and doctor visits. How can I assist with your health today?",
+      fixedResponse: isKannada
+        ? 'ನಮಸ್ಕಾರ! ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ರೋಗಲಕ್ಷಣಗಳು, ಔಷಧಿಗಳು, ವೈದ್ಯಕೀಯ ವರದಿಗಳು, ಆಹಾರ ಮತ್ತು ವೈದ್ಯರ ಭೇಟಿಯ ಕುರಿತು ನಾನು ನಿಮಗೆ ಸಹಾಯ ಮಾಡಬಲ್ಲೆ. ಇಂದು ನಾನು ನಿಮಗೆ ಹೇಗೆ ನೆರವಾಗಲಿ?'
+        : "Hello! I'm Sakhi, your AI healthcare companion. I can help you understand symptoms, medications, medical reports, nutrition, mental well-being, and doctor visits. How can I assist with your health today?",
     };
   }
 
@@ -226,8 +233,9 @@ export function classifyMessageDomain(
     return {
       category: 'HEALTH_SMALL_TALK',
       reason: 'gratitude',
-      fixedResponse:
-        "You're welcome! I'm Sakhi, your AI healthcare companion. Let me know anytime if you have another health or wellness question.",
+      fixedResponse: isKannada
+        ? 'ಧನ್ಯವಾದಗಳು! ನಾನು ಸಖಿ — ನಿಮ್ಮ ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ನಿಮಗೆ ಯಾವುದೇ ಆರೋಗ್ಯ ಪ್ರಶ್ನೆಗಳಿದ್ದರೆ ಯಾವಾಗ ಬೇಕಾದರೂ ಕೇಳಿ.'
+        : "You're welcome! I'm Sakhi, your AI healthcare companion. Let me know anytime if you have another health or wellness question.",
     };
   }
 

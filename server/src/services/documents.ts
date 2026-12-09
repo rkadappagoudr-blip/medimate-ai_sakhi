@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { v4 as uuidv4 } from 'uuid';
 import Tesseract from 'tesseract.js';
 import { extractTextFromPdf, isPdf } from './pdf.js';
@@ -9,6 +10,106 @@ import { getUploadDir } from '../config/env.js';
 
 function isImageMime(mimeType: string): boolean {
   return (mimeType || '').toLowerCase().startsWith('image/');
+}
+
+function isDocxMime(mimeType: string, filePath: string): boolean {
+  const m = (mimeType || '').toLowerCase();
+  return (
+    m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    filePath.toLowerCase().endsWith('.docx')
+  );
+}
+
+function isDocOrTextMime(mimeType: string, filePath: string): boolean {
+  const m = (mimeType || '').toLowerCase();
+  return (
+    m === 'application/msword' ||
+    m === 'text/plain' ||
+    filePath.toLowerCase().endsWith('.doc') ||
+    filePath.toLowerCase().endsWith('.txt')
+  );
+}
+
+function decodeXmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)));
+}
+
+function extractTextFromDocxBuffer(buf: Buffer): string {
+  // Locate End of Central Directory signature 0x06054b50
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return '';
+
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let pos = cdOffset;
+
+  for (let idx = 0; idx < totalEntries && pos + 46 <= buf.length; idx++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const compressionMethod = buf.readUInt16LE(pos + 10);
+    const compressedSize = buf.readUInt32LE(pos + 20);
+    const fileNameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localHeaderOffset = buf.readUInt32LE(pos + 42);
+    const entryName = buf.toString('utf8', pos + 46, pos + 46 + fileNameLen);
+    pos += 46 + fileNameLen + extraLen + commentLen;
+
+    if (entryName === 'word/document.xml') {
+      if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) return '';
+      const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      const slice = buf.subarray(dataStart, dataStart + compressedSize);
+
+      let xmlBytes: Buffer;
+      if (compressionMethod === 0) {
+        xmlBytes = slice;
+      } else if (compressionMethod === 8) {
+        xmlBytes = zlib.inflateRawSync(slice);
+      } else {
+        return '';
+      }
+
+      const xml = xmlBytes.toString('utf8');
+      return decodeXmlEntities(
+        xml
+          .replace(/<\/w:p>/g, '\n')
+          .replace(/<\/w:tr>/g, '\n')
+          .replace(/<\/w:tc>/g, ' | ')
+          .replace(/<[^>]+>/g, '')
+      )
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    }
+  }
+  return '';
+}
+
+function extractTextFromLegacyDocOrTxt(filePath: string, mimeType: string): string {
+  const buf = fs.readFileSync(filePath);
+  if (mimeType === 'text/plain' || filePath.toLowerCase().endsWith('.txt')) {
+    return buf.toString('utf8').trim();
+  }
+  // Legacy binary .doc: extract readable ASCII/Unicode text runs cleanly
+  const raw = buf.toString('latin1');
+  const runs = raw.match(/[\x20-\x7E\r\n\t]{5,}/g) || [];
+  return runs
+    .filter(r => /[a-zA-Z]{2,}/.test(r) && !/^Microsoft|Normal\.dotm|Root Entry|WordDocument/i.test(r.trim()))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 async function extractTextWithTesseract(filePath: string): Promise<{ text: string; confidence: number }> {
@@ -23,6 +124,73 @@ async function extractTextWithTesseract(filePath: string): Promise<{ text: strin
   }
 }
 
+export async function extractDocumentTextAndConfidence(
+  filePath: string,
+  mimeType: string
+): Promise<{ extractedText: string; ocrConfidence: 'high' | 'medium' | 'low' }> {
+  let extractedText = '';
+  let ocrConfidence: 'high' | 'medium' | 'low' = 'high';
+
+  if (!fs.existsSync(filePath)) {
+    return { extractedText: '', ocrConfidence: 'low' };
+  }
+
+  if (isPdf(mimeType)) {
+    try {
+      extractedText = await extractTextFromPdf(filePath);
+    } catch (err) {
+      console.warn('[Doc Process] PDF text extraction error:', err);
+    }
+
+    if (!extractedText || extractedText.trim().length < 40) {
+      const visionPdf = await extractClinicalTextWithGemini(filePath, 'application/pdf');
+      if (visionPdf && visionPdf.text.length > (extractedText?.length || 0)) {
+        extractedText = visionPdf.text;
+        ocrConfidence = visionPdf.confidence;
+      } else if (!extractedText) {
+        ocrConfidence = 'low';
+      }
+    }
+  } else if (isImageMime(mimeType)) {
+    const [visionResult, tessResult] = await Promise.all([
+      extractClinicalTextWithGemini(filePath, mimeType),
+      extractTextWithTesseract(filePath),
+    ]);
+
+    if (visionResult && visionResult.text.length >= 20) {
+      extractedText = visionResult.text;
+      ocrConfidence = visionResult.confidence;
+    } else if (tessResult.text.length > 0) {
+      extractedText = tessResult.text;
+      ocrConfidence = tessResult.confidence >= 70 ? 'high' : tessResult.confidence >= 45 ? 'medium' : 'low';
+    } else if (visionResult?.text) {
+      extractedText = visionResult.text;
+      ocrConfidence = visionResult.confidence;
+    } else {
+      ocrConfidence = 'low';
+    }
+  } else if (isDocxMime(mimeType, filePath)) {
+    try {
+      const buf = fs.readFileSync(filePath);
+      extractedText = extractTextFromDocxBuffer(buf);
+      if (!extractedText) ocrConfidence = 'low';
+    } catch (err) {
+      console.warn('[Doc Process] DOCX extraction error:', err);
+      ocrConfidence = 'low';
+    }
+  } else if (isDocOrTextMime(mimeType, filePath)) {
+    try {
+      extractedText = extractTextFromLegacyDocOrTxt(filePath, mimeType);
+      if (!extractedText) ocrConfidence = 'low';
+    } catch (err) {
+      console.warn('[Doc Process] DOC/TXT extraction error:', err);
+      ocrConfidence = 'low';
+    }
+  }
+
+  return { extractedText, ocrConfidence };
+}
+
 export async function processDocument(documentId: string): Promise<void> {
   try {
     const doc = queryOne('SELECT * FROM documents WHERE id = ?', [documentId]);
@@ -33,49 +201,7 @@ export async function processDocument(documentId: string): Promise<void> {
     const uploadDir = getUploadDir();
     const filePath = path.resolve(uploadDir, doc.file_name);
 
-    let extractedText = '';
-    let ocrConfidence: 'high' | 'medium' | 'low' = 'high';
-
-    if (fs.existsSync(filePath)) {
-      if (isPdf(doc.mime_type)) {
-        // 1. Try digital PDF text extraction first
-        try {
-          extractedText = await extractTextFromPdf(filePath);
-        } catch (err) {
-          console.warn('[Doc Process] PDF text extraction error:', err);
-        }
-
-        // 2. If scanned PDF (very little or no embedded text), run Gemini Vision PDF OCR
-        if (!extractedText || extractedText.trim().length < 40) {
-          const visionPdf = await extractClinicalTextWithGemini(filePath, 'application/pdf');
-          if (visionPdf && visionPdf.text.length > (extractedText?.length || 0)) {
-            extractedText = visionPdf.text;
-            ocrConfidence = visionPdf.confidence;
-          } else if (!extractedText) {
-            ocrConfidence = 'low';
-          }
-        }
-      } else if (isImageMime(doc.mime_type)) {
-        // Image OCR: Run Gemini Vision OCR & Tesseract local OCR
-        const [visionResult, tessResult] = await Promise.all([
-          extractClinicalTextWithGemini(filePath, doc.mime_type),
-          extractTextWithTesseract(filePath),
-        ]);
-
-        if (visionResult && visionResult.text.length >= 20) {
-          extractedText = visionResult.text;
-          ocrConfidence = visionResult.confidence;
-        } else if (tessResult.text.length > 0) {
-          extractedText = tessResult.text;
-          ocrConfidence = tessResult.confidence >= 70 ? 'high' : tessResult.confidence >= 45 ? 'medium' : 'low';
-        } else if (visionResult?.text) {
-          extractedText = visionResult.text;
-          ocrConfidence = visionResult.confidence;
-        } else {
-          ocrConfidence = 'low';
-        }
-      }
-    }
+    const { extractedText, ocrConfidence } = await extractDocumentTextAndConfidence(filePath, doc.mime_type);
 
     execute(
       "UPDATE documents SET extracted_text = ?, processing_status = 'completed' WHERE id = ?",

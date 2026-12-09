@@ -61,7 +61,8 @@ export interface ClientActionInstruction {
     | 'show_clinic_discovery'
     | 'show_appointment_options'
     | 'confirm_agent_action'
-    | 'show_booking_confirmation';
+    | 'show_booking_confirmation'
+    | 'switch_language';
   requiresConfirmation?: boolean;
   label?: string;
   payload: Record<string, any>;

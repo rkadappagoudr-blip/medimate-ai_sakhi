@@ -36,9 +36,13 @@ function invokeApp(
 
     let rawBody: Buffer | null = null;
     if (options.body !== undefined) {
-      const jsonStr = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
-      rawBody = Buffer.from(jsonStr, 'utf8');
-      headers['content-type'] = headers['content-type'] || 'application/json';
+      if (Buffer.isBuffer(options.body)) {
+        rawBody = options.body;
+      } else {
+        const jsonStr = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+        rawBody = Buffer.from(jsonStr, 'utf8');
+        headers['content-type'] = headers['content-type'] || 'application/json';
+      }
       headers['content-length'] = String(rawBody.byteLength);
     }
     req.headers = headers;
@@ -279,5 +283,83 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
     });
     expect(emergency.status).toBe(200);
     expect(emergency.body.data.reply).toContain('112');
+  });
+
+  it('supports Sakhi Kannada conversation shift, previous conversation sessions, and file upload analysis', async () => {
+    // 1. Shift to Kannada command
+    const knShift = await invokeApp('POST', '/api/sakhi/chat', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+      body: { message: 'Please shift to Kannada conversation', language: 'en' },
+    });
+    expect(knShift.status).toBe(200);
+    expect(knShift.body.data.actions.some((a: any) => a.type === 'switch_language' && a.payload.language === 'kn')).toBe(true);
+    expect(knShift.body.data.reply).toMatch(/[\u0C80-\u0CFF]/);
+    const firstSessionId = knShift.body.data.sessionId;
+    expect(firstSessionId).toBeTruthy();
+
+    // 2. Start a second conversation session
+    const resetRes = await invokeApp('POST', '/api/sakhi/session/reset', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    expect(resetRes.status).toBe(200);
+    const secondSessionId = resetRes.body.data.id;
+    expect(secondSessionId).not.toBe(firstSessionId);
+
+    // 3. Upload a medical document directly in the second Sakhi session
+    const boundary = '----MediMateTestBoundary12345';
+    const fileContent = 'Patient CBC Report\nHemoglobin: 13.8 g/dL (Ref: 12.0 - 16.0)\nFasting Glucose: 94 mg/dL';
+    const multipartBody = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="language"',
+        '',
+        'kn',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="sessionId"',
+        '',
+        secondSessionId,
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="file"; filename="lab-summary.txt"',
+        'Content-Type: text/plain',
+        '',
+        fileContent,
+        `--${boundary}--`,
+        '',
+      ].join('\r\n'),
+      'utf8'
+    );
+
+    const uploadRes = await invokeApp('POST', '/api/sakhi/upload', {
+      headers: {
+        Authorization: `Bearer ${patientToken}`,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    });
+    expect(uploadRes.status).toBe(201);
+    expect(uploadRes.body.success).toBe(true);
+    expect(uploadRes.body.data.attachment.fileName).toBe('lab-summary.txt');
+    expect(uploadRes.body.data.reportContext.extractedText).toContain('Hemoglobin: 13.8 g/dL');
+    expect(uploadRes.body.data.reply).toMatch(/[\u0C80-\u0CFF]/);
+
+    // 4. Verify previous sessions list contains both sessions & reloading preserves attachment
+    const sessionsRes = await invokeApp('GET', '/api/sakhi/sessions', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    expect(sessionsRes.status).toBe(200);
+    expect(sessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(true);
+    expect(sessionsRes.body.data.some((s: any) => s.id === secondSessionId)).toBe(true);
+
+    const reloadSecond = await invokeApp('GET', `/api/sakhi/session?sessionId=${secondSessionId}`, {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    expect(reloadSecond.status).toBe(200);
+    expect(reloadSecond.body.data.messages.some((m: any) => m.attachment?.fileName === 'lab-summary.txt')).toBe(true);
+
+    // 5. Delete first session cleanly
+    const delRes = await invokeApp('DELETE', `/api/sakhi/sessions/${firstSessionId}`, {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    expect(delRes.status).toBe(200);
   });
 });

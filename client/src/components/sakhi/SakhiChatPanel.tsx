@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   X,
   Send,
@@ -29,7 +30,14 @@ import {
   Check,
   Clock,
   Smartphone,
+  Paperclip,
+  FileText,
+  Image as ImageIcon,
+  Maximize2,
+  History,
+  Languages,
 } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
 import { useSakhi } from '../../contexts/SakhiContext';
 import { isNativeAndroidHost, requestAppNotificationPermission } from '../../services/platformActions';
@@ -93,12 +101,25 @@ export const SakhiEmblem: React.FC<{ className?: string; isPulsing?: boolean }> 
 interface SakhiChatPanelProps {
   variant?: 'modal' | 'page';
   onClose?: () => void;
+  onToggleHistory?: () => void;
+  showHistoryToggle?: boolean;
 }
 
-export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal', onClose }) => {
+export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
+  variant = 'modal',
+  onClose,
+  onToggleHistory,
+  showHistoryToggle = false,
+}) => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'chat' | 'reminders' | 'contacts'>('chat');
   const [showSettings, setShowSettings] = useState(false);
   const [input, setInput] = useState('');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingFilePreview, setPendingFilePreview] = useState<string | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Quick Add Contact form state
   const [newContactName, setNewContactName] = useState('');
@@ -138,6 +159,8 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
     wakeDetectedBanner,
     setWakeDetectedBanner,
     sendMessage,
+    uploadFileToSakhi,
+    startNewConversation,
     pendingAction,
     confirmPendingAction,
     cancelPendingAction,
@@ -153,6 +176,8 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
     activeReminderAlert,
     dismissReminderAlert,
     voiceState,
+    isVoiceSessionActive,
+    waitingResponseNotice,
     voiceDiagnostics,
     interactionMode,
     updateInteractionMode,
@@ -170,6 +195,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
     startQueryListening,
     stopListening,
     cancelListening,
+    endVoiceSession,
     requestMicPermission,
     showLocationPrompt,
     locationPromptMeta,
@@ -207,9 +233,34 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
     confirmedBooking,
   ]);
 
+  useEffect(() => {
+    if (!pendingFile || !pendingFile.type.startsWith('image/')) {
+      setPendingFilePreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(pendingFile);
+    setPendingFilePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pendingFile]);
+
+  const handleFileSelected = (file: File | null | undefined) => {
+    if (!file) return;
+    setActiveTab('chat');
+    setPendingFile(file);
+  };
+
   const handleSendClick = async (customText?: string) => {
+    if (isLoading) return;
+    if (pendingFile && !customText) {
+      const fileToSend = pendingFile;
+      const promptText = input;
+      setPendingFile(null);
+      setInput('');
+      await uploadFileToSakhi(fileToSend, promptText);
+      return;
+    }
     const text = customText ?? input;
-    if (!text.trim() || isLoading) return;
+    if (!text.trim()) return;
     if (!customText) setInput('');
     await sendMessage(text);
   };
@@ -282,12 +333,22 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
       className={
         variant === 'modal'
           ? 'fixed bottom-36 lg:bottom-24 right-4 lg:right-6 w-[94vw] sm:w-[460px] h-[640px] max-h-[85vh] bg-white rounded-3xl shadow-[0_12px_45px_rgba(25,118,210,0.28)] border border-[#D7EBFB] flex flex-col z-50 overflow-hidden animate-slide-up'
-          : 'w-full h-[calc(100vh-9.5rem)] min-h-[560px] bg-white rounded-3xl shadow-[0_8px_32px_rgba(25,118,210,0.12)] border border-[#D7EBFB] flex flex-col overflow-hidden'
+          : 'w-full h-full min-h-[580px] bg-white rounded-3xl shadow-[0_8px_32px_rgba(25,118,210,0.12)] border border-[#D7EBFB] flex flex-col overflow-hidden'
       }
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-[#1E2B3B] via-[#1565C0] to-[#1976D2] text-white shrink-0">
+      <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-[#1E2B3B] via-[#1565C0] to-[#1976D2] text-white shrink-0 gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
+          {showHistoryToggle && onToggleHistory && (
+            <button
+              type="button"
+              onClick={onToggleHistory}
+              title="Previous conversations"
+              className="lg:hidden p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white shrink-0"
+            >
+              <History className="w-4 h-4" />
+            </button>
+          )}
           <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-white/20 border border-white/30 p-1 shrink-0">
             <SakhiEmblem className="w-full h-full" isPulsing={voiceState === 'query_listening' || isSpeaking} />
           </div>
@@ -299,21 +360,37 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
               </span>
             </h4>
             <p className="text-[10px] text-blue-100 font-medium truncate">
-              {isNativeAndroidHost() ? 'Android Native + Web' : 'Healthcare & Personal Assistant'}
+              {isNativeAndroidHost() ? 'Android Native + Web' : language === 'kn' ? 'ಕನ್ನಡ • Healthcare & File AI' : 'Healthcare & Document AI'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <select
-            value={language}
-            onChange={e => setLanguage(e.target.value as 'en' | 'kn')}
-            aria-label="Select language"
-            className="bg-white/20 text-white text-[11px] font-bold rounded-xl px-1.5 py-1 border border-white/30 focus:outline-none"
+          {/* Quick English <-> Kannada Switcher */}
+          <div
+            className="flex items-center bg-white/15 rounded-xl p-0.5 border border-white/25"
+            role="group"
+            aria-label="Conversation language"
           >
-            <option value="en" className="text-[#26364A]">EN</option>
-            <option value="kn" className="text-[#26364A]">ಕನ್ನಡ</option>
-          </select>
+            <button
+              type="button"
+              onClick={() => setLanguage('en')}
+              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
+                language === 'en' ? 'bg-white text-[#0D47A1] shadow-xs' : 'text-white/90 hover:text-white'
+              }`}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              onClick={() => setLanguage('kn')}
+              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
+                language === 'kn' ? 'bg-white text-[#0D47A1] shadow-xs' : 'text-white/90 hover:text-white'
+              }`}
+            >
+              ಕನ್ನಡ
+            </button>
+          </div>
 
           <button
             type="button"
@@ -326,12 +403,12 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
 
           <button
             type="button"
-            onClick={clearChat}
-            title="Clear conversation history"
-            aria-label="Clear chat"
+            onClick={startNewConversation}
+            title="Start new conversation"
+            aria-label="New conversation"
             className="text-white/90 hover:text-white p-1.5 rounded-lg bg-white/10 hover:bg-white/20"
           >
-            <Trash2 className="w-4 h-4" />
+            <Plus className="w-4 h-4" />
           </button>
 
           <button
@@ -344,6 +421,21 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
           >
             <Settings className="w-4 h-4" />
           </button>
+
+          {variant === 'modal' && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose?.();
+                navigate(user?.activeRole === 'patient' ? '/patient/sakhi' : '/sakhi');
+              }}
+              title="Open full-page Sakhi Workspace"
+              aria-label="Open full-page Sakhi"
+              className="text-white/90 hover:text-white p-1.5 rounded-lg bg-white/10 hover:bg-white/20"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          )}
 
           {variant === 'modal' && onClose && (
             <button
@@ -634,8 +726,13 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
               </button>
 
               <div className="min-w-0">
-                <div className="text-xs font-black tracking-wide text-teal-200 flex items-center gap-1.5">
+                <div className="text-xs font-black tracking-wide text-teal-200 flex items-center gap-1.5 flex-wrap">
                   <span>{orbPhaseLabel}</span>
+                  {isVoiceSessionActive && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[9px] font-bold">
+                      Session Active
+                    </span>
+                  )}
                   {(voiceState === 'query_listening' || (isSpeaking && !isPaused)) && (
                     <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
                       {[0.35, 0.7, 1.0, 0.65, 0.4].map((h, i) => (
@@ -658,16 +755,33 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
                   )}
                 </div>
                 <p className="text-[11px] text-slate-300 truncate">
-                  {voiceState === 'query_listening' && interimText
+                  {waitingResponseNotice
+                    ? language === 'kn'
+                      ? '⏳ ನಿಮ್ಮ ಉತ್ತರಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದ್ದೇನೆ...'
+                      : '⏳ Waiting for your response...'
+                    : voiceState === 'query_listening' && interimText
                     ? `"${interimText}"`
                     : voiceState === 'query_listening'
-                    ? 'Speak naturally — auto-submits on pause'
+                    ? isVoiceSessionActive
+                      ? 'Conversation active — speak without saying "Hey Sakhi"'
+                      : 'Speak naturally — auto-submits on pause'
+                    : isVoiceSessionActive
+                    ? 'Voice session active — listening continues automatically'
                     : 'Try: "I have a fever" or "Explain my latest report"'}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {isVoiceSessionActive && (
+                <button
+                  type="button"
+                  onClick={endVoiceSession}
+                  className="px-2 py-1 rounded-lg bg-white/15 hover:bg-rose-600 text-white text-[10px] font-bold border border-white/25"
+                >
+                  End Session
+                </button>
+              )}
               {(isSpeaking || isPaused) && (
                 <>
                   {isPaused ? (
@@ -725,8 +839,28 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
             </div>
           )}
 
-          {/* Chat Transcript */}
-          <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-[#F4F9FD]/50">
+          {/* Chat Transcript (supports drag-and-drop file uploads) */}
+          <div
+            onDragOver={e => {
+              e.preventDefault();
+              setIsDraggingOver(true);
+            }}
+            onDragLeave={() => setIsDraggingOver(false)}
+            onDrop={e => {
+              e.preventDefault();
+              setIsDraggingOver(false);
+              const dropped = e.dataTransfer?.files?.[0];
+              if (dropped) handleFileSelected(dropped);
+            }}
+            className={`relative flex-1 p-4 overflow-y-auto space-y-3 bg-[#F4F9FD]/50 transition-colors ${
+              isDraggingOver ? 'ring-2 ring-inset ring-teal-500 bg-teal-50/60' : ''
+            }`}
+          >
+            {isDraggingOver && (
+              <div className="sticky top-2 z-20 mx-auto max-w-xs p-2.5 rounded-xl bg-teal-600 text-white text-xs font-bold text-center shadow-lg">
+                Drop Image, PDF, or DOC/DOCX here to analyze with Sakhi
+              </div>
+            )}
             {messages.map(msg => (
               <div
                 key={msg.id}
@@ -741,6 +875,36 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
                       : 'bg-white text-midnight-950 border border-[#D7EBFB] shadow-sm rounded-bl-xs'
                   }`}
                 >
+                  {msg.attachment && (
+                    <div
+                      className={`mb-2 px-2.5 py-1.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                        msg.sender === 'user'
+                          ? 'bg-white/15 border-white/25 text-white'
+                          : 'bg-surface-50 border-midnight-200 text-midnight-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {msg.attachment.mimeType?.startsWith('image/') ? (
+                          <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="font-semibold truncate">{msg.attachment.fileName}</span>
+                      </div>
+                      {msg.attachment.documentId && (
+                        <a
+                          href={`/api/documents/${msg.attachment.documentId}/view`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`text-[10px] font-bold underline shrink-0 ${
+                            msg.sender === 'user' ? 'text-teal-100' : 'text-teal-700'
+                          }`}
+                        >
+                          View
+                        </a>
+                      )}
+                    </div>
+                  )}
                   <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
                   <div className="flex items-center justify-between gap-2 mt-1">
                     {msg.isError && msg.retryText ? (
@@ -839,13 +1003,14 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
 
                     <div className="flex items-center gap-2">
                       {pendingAction.payload?.isEmergency ? (
-                        <button
-                          type="button"
+                        <a
+                          href={`tel:${pendingAction.payload.phone || '112'}`}
                           onClick={confirmPendingAction}
-                          className="flex-1 py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold text-center shadow-sm"
+                          className="flex-1 py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold text-center shadow-sm inline-flex items-center justify-center gap-1.5"
                         >
+                          <PhoneCall className="w-3.5 h-3.5" />
                           Call {pendingAction.payload.phone || '112'} Now
-                        </button>
+                        </a>
                       ) : (
                         <button
                           type="button"
@@ -1058,76 +1223,172 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
 
           {/* Contextual Suggestion Chips */}
           <div className="px-3 py-1.5 bg-white border-t border-[#D7EBFB] flex gap-1.5 overflow-x-auto text-[11px] no-scrollbar shrink-0">
+            <button
+              type="button"
+              onClick={() => setLanguage(language === 'en' ? 'kn' : 'en')}
+              className="shrink-0 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold inline-flex items-center gap-1"
+            >
+              <Languages className="w-3 h-3" />
+              {language === 'en' ? 'ಕನ್ನಡಕ್ಕೆ ಬದಲಾಯಿಸಿ' : 'Switch to English'}
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="shrink-0 px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 border border-amber-200 font-semibold inline-flex items-center gap-1"
+            >
+              <Paperclip className="w-3 h-3" />
+              {language === 'kn' ? 'ಚಿತ್ರ / PDF / DOC ಅಪ್‌ಲೋಡ್' : 'Upload Image / DOC / PDF'}
+            </button>
             {activeContext?.type === 'report' ? (
               <>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('What does this report indicate?')}
+                  onClick={() =>
+                    handleSendClick(
+                      language === 'kn'
+                        ? 'ಈ ವರದಿಯು ಏನನ್ನು ಸೂಚಿಸುತ್ತದೆ? ಸರಳವಾಗಿ ವಿವರಿಸಿ.'
+                        : 'What does this report indicate?'
+                    )
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200"
                 >
-                  📄 What does it indicate?
+                  {language === 'kn' ? '📄 ವರದಿ ವಿವರಣೆ' : '📄 What does it indicate?'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('Which values are outside the reference range?')}
+                  onClick={() =>
+                    handleSendClick(
+                      language === 'kn'
+                        ? 'ಈ ವರದಿಯಲ್ಲಿ ಸಾಮಾನ್ಯ ಮಿತಿಗಿಂತ ಹೆಚ್ಚಿರುವ ಅಥವಾ ಕಡಿಮೆ ಇರುವ ಅಂಶಗಳು ಯಾವುವು?'
+                        : 'Which values are outside the reference range?'
+                    )
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 border border-rose-200"
                 >
-                  ⚠️ Flagged values
+                  {language === 'kn' ? '⚠️ ಗಮನಿಸಬೇಕಾದ ಅಂಶಗಳು' : '⚠️ Flagged values'}
                 </button>
               </>
             ) : activeContext?.type === 'consultation' ? (
               <>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('Which specialist should I consult?')}
+                  onClick={() =>
+                    handleSendClick(
+                      language === 'kn' ? 'ನಾನು ಯಾವ ತಜ್ಞ ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಬೇಕು?' : 'Which specialist should I consult?'
+                    )
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200"
                 >
-                  🩺 Right specialist?
+                  {language === 'kn' ? '🩺 ಸರಿಯಾದ ವೈದ್ಯರು' : '🩺 Right specialist?'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('What questions should I ask the doctor?')}
+                  onClick={() =>
+                    handleSendClick(
+                      language === 'kn' ? 'ವೈದ್ಯರನ್ನು ಭೇಟಿಯಾದಾಗ ನಾನು ಯಾವ ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬೇಕು?' : 'What questions should I ask the doctor?'
+                    )
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-ocean-50 text-ocean-800 border border-ocean-200"
                 >
-                  ❓ Doctor questions
+                  {language === 'kn' ? '❓ ವೈದ್ಯರಿಗೆ ಪ್ರಶ್ನೆಗಳು' : '❓ Doctor questions'}
                 </button>
               </>
             ) : (
               <>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('I want to book a doctor appointment')}
+                  onClick={() =>
+                    handleSendClick(
+                      language === 'kn' ? 'ನಾನು ವೈದ್ಯರ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಬೇಕು' : 'I want to book a doctor appointment'
+                    )
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium"
                 >
-                  🩺 Find a doctor
+                  {language === 'kn' ? '🩺 ವೈದ್ಯರನ್ನು ಹುಡುಕಿ' : '🩺 Find a doctor'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('Explain my latest medical report')}
+                  onClick={() =>
+                    handleSendClick(
+                      language === 'kn' ? 'ನನ್ನ ಇತ್ತೀಚಿನ ವೈದ್ಯಕೀಯ ವರದಿಯನ್ನು ವಿವರಿಸಿ' : 'Explain my latest medical report'
+                    )
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200"
                 >
-                  📄 Latest report
+                  {language === 'kn' ? '📄 ಇತ್ತೀಚಿನ ವರದಿ' : '📄 Latest report'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('Show my appointments')}
+                  onClick={() =>
+                    handleSendClick(language === 'kn' ? 'ನನ್ನ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳನ್ನು ತೋರಿಸಿ' : 'Show my appointments')
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-ocean-50 text-ocean-800 border border-ocean-200"
                 >
-                  📅 My appointments
+                  {language === 'kn' ? '📅 ನನ್ನ ಭೇಟಿಗಳು' : '📅 My appointments'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSendClick('What should I do for a fever?')}
+                  onClick={() =>
+                    handleSendClick(language === 'kn' ? 'ಜ್ವರಕ್ಕೆ ಮನೆಯಲ್ಲಿ ಏನು ಆರೈಕೆ ಮಾಡಬೇಕು?' : 'What should I do for a fever?')
+                  }
                   className="shrink-0 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 border border-rose-200"
                 >
-                  🩺 Fever guidance
+                  {language === 'kn' ? '🩺 ಜ್ವರ ಸಲಹೆ' : '🩺 Fever guidance'}
                 </button>
               </>
             )}
           </div>
 
+          {/* Pending File Attachment Preview */}
+          {pendingFile && (
+            <div className="px-3 py-2 bg-teal-50 border-t border-teal-200 flex items-center justify-between gap-2 text-xs shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                {pendingFilePreview ? (
+                  <img
+                    src={pendingFilePreview}
+                    alt={pendingFile.name}
+                    className="w-9 h-9 rounded-lg object-cover border border-teal-300 shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-lg bg-white border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="font-bold text-teal-950 truncate">{pendingFile.name}</div>
+                  <div className="text-[10px] text-teal-700">
+                    {(pendingFile.size / 1024).toFixed(1)} KB •{' '}
+                    {language === 'kn'
+                      ? 'ಕಳುಹಿಸಲು Send ಒತ್ತಿ (ಪ್ರಶ್ನೆಯನ್ನೂ ಟೈಪ್ ಮಾಡಬಹುದು)'
+                      : 'Press Send to analyze (or add a question below)'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingFile(null)}
+                aria-label="Remove attachment"
+                className="p-1 rounded-lg text-teal-700 hover:bg-teal-100 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Input Bar */}
           <div className="p-3 bg-white border-t border-[#D7EBFB] flex items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,.pdf,.doc,.docx,.txt"
+              className="hidden"
+              onChange={e => {
+                const f = e.target.files?.[0];
+                if (f) handleFileSelected(f);
+                e.target.value = '';
+              }}
+            />
+
             <button
               onClick={handleMicToggle}
               type="button"
@@ -1142,6 +1403,16 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
               {voiceState === 'query_listening' ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
             </button>
 
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title={language === 'kn' ? 'ಚಿತ್ರ, PDF, ಅಥವಾ DOC ಅಪ್‌ಲೋಡ್ ಮಾಡಿ' : 'Upload Image, DOC, DOCX, or PDF'}
+              aria-label="Upload image, document, or PDF"
+              className="p-2.5 rounded-xl border bg-midnight-50 text-midnight-600 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-300 border-midnight-200 transition-colors"
+            >
+              <Paperclip className="w-5 h-5" />
+            </button>
+
             <input
               type="text"
               value={input}
@@ -1150,9 +1421,13 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
               placeholder={
                 voiceState === 'query_listening'
                   ? 'Listening...'
+                  : pendingFile
+                  ? language === 'kn'
+                    ? 'ಈ ಫೈಲ್ ಬಗ್ಗೆ ಪ್ರಶ್ನೆ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಕಳುಹಿಸಿ...'
+                    : 'Ask a question about this file or press Send...'
                   : language === 'kn'
-                  ? 'ಸಖಿಯೊಂದಿಗೆ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ...'
-                  : 'Ask Sakhi a health question...'
+                  ? 'ಸಖಿಯೊಂದಿಗೆ ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ...'
+                  : 'Ask Sakhi a health question or upload a report...'
               }
               className="flex-1 bg-midnight-50 text-midnight-950 placeholder:text-midnight-400 text-sm px-3.5 py-2.5 rounded-xl border border-midnight-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
@@ -1160,7 +1435,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({ variant = 'modal
             <button
               type="button"
               onClick={() => handleSendClick()}
-              disabled={!input.trim() || isLoading}
+              disabled={(!input.trim() && !pendingFile) || isLoading}
               aria-label="Send message"
               className="p-2.5 rounded-xl bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-40 shadow-sm"
             >

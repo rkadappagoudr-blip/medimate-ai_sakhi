@@ -655,6 +655,7 @@ export async function handleSakhiAgent(
 
   // Application-level Domain Classification & Prompt-Injection Defense (runs BEFORE any LLM/tool call)
   const classification = classifyMessageDomain(message, {
+    language: context?.language === 'kn' ? 'kn' : 'en',
     hasActiveReport: Boolean(context?.report),
     hasActiveConsultation: Boolean(context?.consultation),
     hasActiveDiscovery: isDiscoveryInProgress || Boolean(context?.discoveryLocation),
@@ -676,6 +677,50 @@ export async function handleSakhiAgent(
       toolsUsed: [],
       domainCategory: classification.category,
       domainReason: classification.reason,
+    };
+  }
+
+  // Handle explicit language shift requests ("shift to kannada", "talk in kannada", "switch to english")
+  const trimmedMsg = message.trim();
+  if (
+    /\b(shift|switch|change|talk|speak|converse|reply|respond|chat)\b.*\b(kannada|ಕನ್ನಡ)\b/i.test(trimmedMsg) ||
+    /^(kannada|ಕನ್ನಡ(\s*ದಲ್ಲಿ\s*ಮಾತನಾಡಿ)?)$/i.test(trimmedMsg)
+  ) {
+    return {
+      reply:
+        'ಖಂಡಿತ! ನಾನು ಈಗ ಕನ್ನಡದಲ್ಲಿ ಸಂಭಾಷಣೆ ನಡೆಸುತ್ತೇನೆ. ನಿಮ್ಮ ಆರೋಗ್ಯ, ಔಷಧಿಗಳು, ವೈದ್ಯಕೀಯ ವರದಿಗಳು ಅಥವಾ ವೈದ್ಯರ ಭೇಟಿಯ ಬಗ್ಗೆ ನೀವು ಕನ್ನಡದಲ್ಲಿ ಕೇಳಬಹುದು.',
+      actions: [
+        {
+          type: 'switch_language',
+          label: 'Switch to Kannada',
+          payload: { language: 'kn' },
+        },
+      ],
+      memoryPatch: {},
+      toolsUsed: ['language_switcher'],
+      domainCategory: classification.category,
+      domainReason: 'language_switched_to_kn',
+    };
+  }
+
+  if (
+    /\b(shift|switch|change|talk|speak|converse|reply|respond|chat)\b.*\benglish\b/i.test(trimmedMsg) ||
+    /^english$/i.test(trimmedMsg)
+  ) {
+    return {
+      reply:
+        'Sure! I have switched our conversation to English. How can I help you with your health, reports, or appointments today?',
+      actions: [
+        {
+          type: 'switch_language',
+          label: 'Switch to English',
+          payload: { language: 'en' },
+        },
+      ],
+      memoryPatch: {},
+      toolsUsed: ['language_switcher'],
+      domainCategory: classification.category,
+      domainReason: 'language_switched_to_en',
     };
   }
 
@@ -975,7 +1020,9 @@ ${(r.extractedText || '').trim() || '[No plain text was extracted yet]'}
 1. Base your answer directly on the actual extracted contents (or attached report file) above.
 2. Preserve exact test values, measurement units, and reference ranges verbatim from the report.
 3. Highlight any values that appear outside the stated reference ranges.
-4. Clearly separate **Extracted Report Details** from **AI Explanation** in beginner-friendly English.
+4. Clearly separate **Extracted Report Details** from **AI Explanation** in ${
+        context?.language === 'kn' ? 'clear, simple Kannada (ಕನ್ನಡ)' : 'beginner-friendly English'
+      }.
 5. NEVER invent, estimate, or fill in missing lab values or reference ranges. If text is unclear or missing, clearly ask the user to upload a clearer image or digital PDF.
 6. Always note that AI report explanations assist understanding and are not a substitute for a doctor's clinical evaluation.`;
     }
@@ -1374,10 +1421,11 @@ export async function handleSakhiChat(
 export async function generateReportSummary(
   extractedText: string,
   reportName: string,
-  options?: { filePath?: string; mimeType?: string; ocrConfidence?: 'high' | 'medium' | 'low' }
+  options?: { filePath?: string; mimeType?: string; ocrConfidence?: 'high' | 'medium' | 'low'; language?: 'en' | 'kn' }
 ): Promise<{ summary: string; findings: string }> {
   const cleanExtracted = (extractedText || '').trim();
   const isLowConfidence = options?.ocrConfidence === 'low' || cleanExtracted.length < 25;
+  const isKannada = options?.language === 'kn';
 
   // 1. Try Gemini Cloud if available
   const apiKey = getGeminiApiKey();
@@ -1388,10 +1436,11 @@ Extracted Report Text:
 """
 ${cleanExtracted || '[No text extracted from parser — check attached document if present]'}
 """
+${isKannada ? 'LANGUAGE: Write the SUMMARY and FINDINGS explanations in simple, natural Kannada (ಕನ್ನಡ), keeping exact medical test names, numbers, and units accurate.' : ''}
 
 Respond strictly in two clearly labeled sections:
 SUMMARY:
-Provide a simple, clear 2-3 paragraph plain-English explanation of what this report shows, explaining any medical terms for a non-medical patient. Distinguish clearly between facts present in the report and general explanation. If the report is unclear or unreadable, state that clearly and ask the patient to upload a clearer image or PDF. Include a brief reminder that this does not replace a doctor's evaluation.
+Provide a simple, clear 2-3 paragraph ${isKannada ? 'Kannada (ಕನ್ನಡ)' : 'plain-English'} explanation of what this report shows, explaining any medical terms for a non-medical patient. Distinguish clearly between facts present in the report and general explanation. If the report is unclear or unreadable, state that clearly and ask the patient to upload a clearer image or PDF. Include a brief reminder that this does not replace a doctor's evaluation.
 
 FINDINGS:
 List the extracted details clearly using bullet points:
@@ -1458,8 +1507,11 @@ NEVER invent or guess any missing values or reference ranges.`;
 export async function explainReport(
   extractedText: string,
   reportName: string,
-  options?: { filePath?: string; mimeType?: string }
+  options?: { filePath?: string; mimeType?: string; language?: 'en' | 'kn' }
 ): Promise<string> {
   const result = await generateReportSummary(extractedText, reportName, options);
+  if (options?.language === 'kn') {
+    return `📋 **ವೈದ್ಯಕೀಯ ವರದಿ ವಿಶ್ಲೇಷಣೆ: ${reportName}**\n\n**ಸರಳ ವಿವರಣೆ (AI Explanation):**\n${result.summary}\n\n**ಪ್ರಮುಖ ಅಂಶಗಳು (Extracted Values):**\n${result.findings}\n\n*ಸೂಚನೆ: ಈ ವಿವರಣೆ ನಿಮ್ಮ ವರದಿಯನ್ನು ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು ಸಹಾಯ ಮಾಡುತ್ತದೆ; ಇದು ವೈದ್ಯರ ಸಲಹೆಗೆ ಬದಲಿಯಲ್ಲ.*`;
+  }
   return `📋 **Patient-Friendly Report Analysis: ${reportName}**\n\n**AI Explanation:**\n${result.summary}\n\n**Extracted Values & Key Findings:**\n${result.findings}\n\n*Disclaimer: This AI explanation helps you understand your medical report and is not a substitute for a qualified doctor's evaluation.*`;
 }

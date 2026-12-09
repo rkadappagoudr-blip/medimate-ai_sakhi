@@ -27,7 +27,9 @@ const ALLOWED_MIME_TYPES = [
   'image/webp',
   'image/bmp',
   'image/tiff',
+  'application/msword', // .doc
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx
+  'text/plain', // .txt
 ];
 
 // Map MIME types to file extensions
@@ -40,7 +42,9 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/webp': '.webp',
   'image/bmp': '.bmp',
   'image/tiff': '.tiff',
+  'application/msword': '.doc',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'text/plain': '.txt',
 };
 
 // Ensure upload directory exists
@@ -65,7 +69,7 @@ const fileFilter = (_req: Request, file: Express.Multer.File, cb: multer.FileFil
   if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(new Error(`File type not allowed: ${file.mimetype}. Allowed types: PDF, JPEG, PNG, GIF, WEBP, BMP, TIFF, DOCX`));
+    cb(new Error(`File type not allowed: ${file.mimetype}. Allowed types: PDF, DOC, DOCX, TXT, JPEG, PNG, GIF, WEBP, BMP, TIFF`));
   }
 };
 

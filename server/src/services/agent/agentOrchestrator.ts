@@ -130,13 +130,14 @@ export async function runAgenticOrchestrator(params: {
     });
     const emergencyAction: ClientActionInstruction = {
       type: 'confirm_call',
-      requiresConfirmation: true,
+      requiresConfirmation: false,
       label: 'Call Emergency Services (112)',
       payload: {
         name: 'India Emergency Services (112)',
         phone: '112',
         relation: 'National Emergency Helpline',
         isEmergency: true,
+        autoDial: true,
       },
     };
     return {

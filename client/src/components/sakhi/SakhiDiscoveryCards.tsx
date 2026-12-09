@@ -283,7 +283,7 @@ interface ClinicCardProps {
   onBook: (clinic: DiscoveredClinic) => void;
 }
 
-const ClinicResultCard: React.FC<ClinicCardProps> = ({
+export const ClinicResultCard: React.FC<ClinicCardProps> = ({
   clinic,
   highlightLabel,
   highlightBadgeCls,
@@ -493,9 +493,16 @@ export const ClinicComparisonView: React.FC<ClinicComparisonViewProps> = ({
       <div className="bg-gradient-to-br from-teal-50 to-ocean-50 border border-teal-200 rounded-2xl p-3 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700">
-              Smart Doctor Finder • {result.specialty}
-            </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700">
+                Smart Doctor Finder • {result.specialty}
+              </span>
+              {result.expandedSearch && result.searchRadiusKm && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                  Extended to {result.searchRadiusKm} km
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-midnight-800 font-medium mt-0.5">
               Near {result.location.label}
             </p>
@@ -642,6 +649,8 @@ export const DiscoveryBookingModal: React.FC<DiscoveryBookingModalProps> = ({
 
   const [slots, setSlots] = useState<Array<{ time: string; available: boolean }>>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
+  const [shiftedDateNotice, setShiftedDateNotice] = useState<string | null>(null);
+  const autoShiftedToRef = React.useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedResult, setConfirmedResult] = useState<{
@@ -656,6 +665,8 @@ export const DiscoveryBookingModal: React.FC<DiscoveryBookingModalProps> = ({
     if (!clinic) return;
     setConfirmedResult(null);
     setBookingError(null);
+    setShiftedDateNotice(null);
+    autoShiftedToRef.current = null;
     setConsentChecked(false);
     setSymptoms(defaultSymptoms || '');
     setSelectedDate(todayStr);
@@ -672,11 +683,21 @@ export const DiscoveryBookingModal: React.FC<DiscoveryBookingModalProps> = ({
     setLoadingSlots(true);
     setBookingError(null);
 
+    const shouldAutoNext = selectedDate === todayStr;
     api
-      .getDiscoverySlots(clinic.doctorId, selectedDate)
+      .getDiscoverySlots(clinic.doctorId, selectedDate, shouldAutoNext)
       .then((res) => {
         if (cancelled) return;
         const fetchedSlots = res.data?.slots || [];
+        if (res.data?.shiftedFromRequestedDate && res.data?.resolvedDate) {
+          autoShiftedToRef.current = res.data.resolvedDate;
+          setShiftedDateNotice(
+            `No open slots left on ${selectedDate} — automatically showing earliest available slots for ${res.data.resolvedDate}.`
+          );
+          setSelectedDate(res.data.resolvedDate);
+        } else if (autoShiftedToRef.current !== selectedDate) {
+          setShiftedDateNotice(null);
+        }
         setSlots(fetchedSlots);
         const firstOpen = fetchedSlots.find((s: any) => s.available);
         setSelectedSlot(firstOpen ? firstOpen.time : '');
@@ -870,7 +891,11 @@ export const DiscoveryBookingModal: React.FC<DiscoveryBookingModalProps> = ({
                   type="date"
                   min={todayStr}
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => {
+                    autoShiftedToRef.current = null;
+                    setShiftedDateNotice(null);
+                    setSelectedDate(e.target.value);
+                  }}
                   className="w-full px-3 py-2 rounded-xl border border-midnight-200 bg-white text-midnight-900"
                 />
               </div>
@@ -891,6 +916,11 @@ export const DiscoveryBookingModal: React.FC<DiscoveryBookingModalProps> = ({
               <label className="block font-semibold text-midnight-700 mb-1.5">
                 Live Available Time Slots
               </label>
+              {shiftedDateNotice && (
+                <div className="mb-2 p-2 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-[11px]">
+                  {shiftedDateNotice}
+                </div>
+              )}
               {loadingSlots ? (
                 <div className="flex items-center gap-2 text-midnight-500 py-2">
                   <Loader2 className="w-4 h-4 animate-spin" /> Checking doctor availability...
