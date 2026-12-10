@@ -896,4 +896,104 @@ describe('Sakhi Smart Healthcare Discovery & Appointment Booking Scenarios (1-12
       execute('DELETE FROM doctor_availability WHERE id = ?', [availId]);
     }
   });
+
+  it('Scenario 15: Non-Bengaluru search never leaks seeded Bengaluru doctors & preserves routePolyline + ratings', async () => {
+    const delhiGeoProvider: GeocodeProvider = {
+      async suggest() {
+        return [];
+      },
+      async geocode() {
+        return {
+          source: 'manual',
+          consentGranted: false,
+          lat: 28.6139,
+          lng: 77.209,
+          label: 'Connaught Place, New Delhi',
+          city: 'New Delhi',
+          pincode: '110001',
+        };
+      },
+      async reverse() {
+        return 'Connaught Place, New Delhi';
+      },
+    };
+
+    const emptyExt: ExternalClinicDirectoryProvider = {
+      async searchNearby() {
+        return [];
+      },
+    };
+
+    // With no local clinics near New Delhi, seeded Bengaluru doctors MUST NOT leak in!
+    const emptyDelhi = await runSmartClinicDiscovery({
+      specialty: 'Dermatologist',
+      locationSource: 'manual',
+      manualQuery: 'New Delhi',
+      includeInternalDb: true,
+      geocodeProviderOverride: delhiGeoProvider,
+      externalDirectoryOverride: emptyExt,
+      routingProviderOverride: makeRoutingProvider({}),
+    });
+    expect(emptyDelhi.ok).toBe(true);
+    expect(emptyDelhi.result?.clinics.some(c => /bengaluru|ananya|ramesh patil/i.test(`${c.name} ${c.address} ${c.doctorName || ''}`))).toBe(false);
+
+    // When real external clinics are returned in New Delhi, rating + googleMapsUri + routePolyline are passed through
+    const delhiWithPlaces = await runSmartClinicDiscovery({
+      specialty: 'General Physician',
+      locationSource: 'manual',
+      manualQuery: 'New Delhi',
+      includeInternalDb: true,
+      geocodeProviderOverride: delhiGeoProvider,
+      externalDirectoryOverride: makeExternalDirectory([
+        {
+          id: 'gplace-aiims-delhi',
+          name: 'AIIMS New Delhi OPD',
+          facilityType: 'hospital',
+          doctorName: null,
+          doctorCredentialsVerified: false,
+          specialization: 'General Physician',
+          matchedSpecialties: ['General Physician'],
+          address: 'Ansari Nagar, New Delhi 110029',
+          lat: 28.5672,
+          lng: 77.21,
+          phone: '+91 11 2658 8500',
+          websiteUrl: 'https://www.aiims.edu',
+          bookingUrl: null,
+          imageUrl: null,
+          operatingHoursText: '24/7',
+          providerOpenNow: true,
+          consultationFee: null,
+          bookingMode: 'external_contact',
+          providerSource: 'google_places',
+          providerVerified: true,
+          rating: 4.5,
+          userRatingCount: 4120,
+          googleMapsUri: 'https://maps.google.com/?cid=aiims-delhi',
+        },
+      ]),
+      routingProviderOverride: {
+        async computeRoute() {
+          return {
+            distanceMeters: 6200,
+            durationSeconds: 1080,
+            summary: 'Via Janpath Rd',
+            routePolyline: [
+              [28.6139, 77.209],
+              [28.59, 77.211],
+              [28.5672, 77.21],
+            ],
+          };
+        },
+      },
+    });
+
+    expect(delhiWithPlaces.ok).toBe(true);
+    expect(delhiWithPlaces.result?.clinics.length).toBe(1);
+    const delhiClinic = delhiWithPlaces.result!.clinics[0];
+    expect(delhiClinic.id).toBe('gplace-aiims-delhi');
+    expect(delhiClinic.rating).toBe(4.5);
+    expect(delhiClinic.userRatingCount).toBe(4120);
+    expect(delhiClinic.googleMapsUri).toBe('https://maps.google.com/?cid=aiims-delhi');
+    expect(delhiClinic.routePolyline).toHaveLength(3);
+  });
 });

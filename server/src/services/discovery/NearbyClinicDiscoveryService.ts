@@ -37,6 +37,9 @@ export interface RawClinicCandidate {
   bookingMode: 'medimate_live' | 'external_contact';
   providerSource: 'medimate_verified' | 'google_places' | 'openstreetmap';
   providerVerified: boolean;
+  rating?: number | null;
+  userRatingCount?: number | null;
+  googleMapsUri?: string | null;
   // Optional overrides used when external directory provides verified slots/availability
   externalDoctorAvailable?: boolean | null;
   externalSlotsCount?: number | null;
@@ -162,6 +165,56 @@ function queryMediMateDatabaseClinics(
   return candidates;
 }
 
+const GOOGLE_PLACES_FIELD_MASK =
+  'places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.regularOpeningHours,places.websiteUri,places.googleMapsUri,places.rating,places.userRatingCount,places.primaryType,places.types,places.photos';
+
+function mapGooglePlaceToCandidate(
+  p: any,
+  requestedSpecialty: string
+): RawClinicCandidate | null {
+  const pLat = Number(p.location?.latitude);
+  const pLng = Number(p.location?.longitude);
+  const name = p.displayName?.text;
+  if (!name || !Number.isFinite(pLat) || !Number.isFinite(pLng)) return null;
+
+  const photoName = Array.isArray(p.photos) && p.photos[0]?.name ? String(p.photos[0].name) : null;
+  const types: string[] = Array.isArray(p.types) ? p.types : [];
+  const facilityType: 'clinic' | 'hospital' | 'practice' = types.includes('hospital')
+    ? 'hospital'
+    : 'clinic';
+
+  const weekdayDesc: string[] = Array.isArray(p.regularOpeningHours?.weekdayDescriptions)
+    ? p.regularOpeningHours.weekdayDescriptions
+    : [];
+
+  return {
+    id: `gplace-${p.id}`,
+    name,
+    facilityType,
+    doctorName: null,
+    doctorCredentialsVerified: false,
+    specialization: requestedSpecialty,
+    matchedSpecialties: [requestedSpecialty],
+    address: p.formattedAddress || 'Address not listed',
+    lat: pLat,
+    lng: pLng,
+    phone: p.nationalPhoneNumber || p.internationalPhoneNumber || null,
+    websiteUrl: p.websiteUri || null,
+    bookingUrl: p.websiteUri || p.googleMapsUri || null,
+    imageUrl: photoName ? `/api/discovery/place-photo?name=${encodeURIComponent(photoName)}` : null,
+    operatingHoursText: weekdayDesc.length > 0 ? weekdayDesc.join(' | ') : null,
+    providerOpenNow:
+      typeof p.regularOpeningHours?.openNow === 'boolean' ? p.regularOpeningHours.openNow : null,
+    consultationFee: null,
+    bookingMode: 'external_contact',
+    providerSource: 'google_places',
+    providerVerified: true,
+    rating: typeof p.rating === 'number' ? p.rating : null,
+    userRatingCount: typeof p.userRatingCount === 'number' ? p.userRatingCount : null,
+    googleMapsUri: typeof p.googleMapsUri === 'string' ? p.googleMapsUri : null,
+  };
+}
+
 async function searchGooglePlaces(params: {
   lat: number;
   lng: number;
@@ -174,6 +227,7 @@ async function searchGooglePlaces(params: {
   const apiKey = getGoogleMapsApiKey();
   if (!apiKey) return [];
 
+  const clampedRadius = Math.min(Math.max(params.radiusMeters, 1000), 50000);
   const textQuery = params.allowGeneralFallback
     ? params.locationLabel
       ? `hospital or medical clinic near ${params.locationLabel}`
@@ -181,75 +235,74 @@ async function searchGooglePlaces(params: {
     : params.googleKeyword;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
+  const timer = setTimeout(() => controller.abort(), 9500);
   try {
-    const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask':
-          'places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.regularOpeningHours,places.websiteUri,places.primaryType,places.types,places.photos',
-      },
-      body: JSON.stringify({
-        textQuery,
-        locationBias: {
-          circle: {
-            center: { latitude: params.lat, longitude: params.lng },
-            radius: Math.min(params.radiusMeters, 50000),
-          },
+    const requests: Array<Promise<any[]>> = [
+      fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask': GOOGLE_PLACES_FIELD_MASK,
         },
-        maxResultCount: 12,
-      }),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) return [];
-    const data: any = await res.json();
-    const places: any[] = Array.isArray(data.places) ? data.places : [];
-
-    return places
-      .map((p): RawClinicCandidate | null => {
-        const pLat = Number(p.location?.latitude);
-        const pLng = Number(p.location?.longitude);
-        const name = p.displayName?.text;
-        if (!name || !Number.isFinite(pLat) || !Number.isFinite(pLng)) return null;
-
-        const photoName = Array.isArray(p.photos) && p.photos[0]?.name ? String(p.photos[0].name) : null;
-        const types: string[] = Array.isArray(p.types) ? p.types : [];
-        const facilityType: 'clinic' | 'hospital' | 'practice' = types.includes('hospital')
-          ? 'hospital'
-          : 'clinic';
-
-        const weekdayDesc: string[] = Array.isArray(p.regularOpeningHours?.weekdayDescriptions)
-          ? p.regularOpeningHours.weekdayDescriptions
-          : [];
-
-        return {
-          id: `gplace-${p.id}`,
-          name,
-          facilityType,
-          doctorName: null,
-          doctorCredentialsVerified: false,
-          specialization: params.specialty,
-          matchedSpecialties: [params.specialty],
-          address: p.formattedAddress || 'Address not listed',
-          lat: pLat,
-          lng: pLng,
-          phone: p.nationalPhoneNumber || p.internationalPhoneNumber || null,
-          websiteUrl: p.websiteUri || null,
-          bookingUrl: p.websiteUri || null,
-          imageUrl: photoName ? `/api/discovery/place-photo?name=${encodeURIComponent(photoName)}` : null,
-          operatingHoursText: weekdayDesc.length > 0 ? weekdayDesc.join(' | ') : null,
-          providerOpenNow:
-            typeof p.regularOpeningHours?.openNow === 'boolean' ? p.regularOpeningHours.openNow : null,
-          consultationFee: null,
-          bookingMode: 'external_contact',
-          providerSource: 'google_places',
-          providerVerified: true,
-        };
+        body: JSON.stringify({
+          textQuery,
+          locationBias: {
+            circle: {
+              center: { latitude: params.lat, longitude: params.lng },
+              radius: clampedRadius,
+            },
+          },
+          maxResultCount: 20,
+        }),
+        signal: controller.signal,
       })
-      .filter((x): x is RawClinicCandidate => Boolean(x));
+        .then(async res => (res.ok ? ((await res.json()) as any)?.places || [] : []))
+        .catch(() => []),
+    ];
+
+    if (params.allowGeneralFallback || params.specialty === 'General Physician') {
+      requests.push(
+        fetch('https://places.googleapis.com/v1/places:searchNearby', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': apiKey,
+            'X-Goog-FieldMask': GOOGLE_PLACES_FIELD_MASK,
+          },
+          body: JSON.stringify({
+            includedTypes: ['hospital', 'medical_clinic', 'doctor', 'dental_clinic'],
+            maxResultCount: 20,
+            rankPreference: 'DISTANCE',
+            locationRestriction: {
+              circle: {
+                center: { latitude: params.lat, longitude: params.lng },
+                radius: clampedRadius,
+              },
+            },
+          }),
+          signal: controller.signal,
+        })
+          .then(async res => (res.ok ? ((await res.json()) as any)?.places || [] : []))
+          .catch(() => [])
+      );
+    }
+
+    const batches = await Promise.all(requests);
+    const seenIds = new Set<string>();
+    const results: RawClinicCandidate[] = [];
+
+    for (const batch of batches) {
+      if (!Array.isArray(batch)) continue;
+      for (const p of batch) {
+        const mapped = mapGooglePlaceToCandidate(p, params.specialty);
+        if (!mapped || seenIds.has(mapped.id)) continue;
+        seenIds.add(mapped.id);
+        results.push(mapped);
+      }
+    }
+
+    return results.slice(0, 20);
   } catch {
     return [];
   } finally {
@@ -315,6 +368,89 @@ function isOsmFacilitySuitable(tags: Record<string, string>, requestedSpecialty:
   return /\b(hospital|multi[- ]?special|polyclinic)\b/i.test(hay) || tags.amenity === 'hospital';
 }
 
+async function searchNominatimHealthcareFallback(params: {
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  specialty: string;
+}): Promise<RawClinicCandidate[]> {
+  const latDelta = Math.min(0.45, Math.max(0.05, params.radiusMeters / 111000));
+  const cosLat = Math.max(0.2, Math.cos((params.lat * Math.PI) / 180));
+  const lngDelta = latDelta / cosLat;
+  const viewbox = `${(params.lng - lngDelta).toFixed(4)},${(params.lat + latDelta).toFixed(4)},${(
+    params.lng + lngDelta
+  ).toFixed(4)},${(params.lat - latDelta).toFixed(4)}`;
+
+  const terms =
+    params.specialty && params.specialty !== 'General Physician'
+      ? [params.specialty, 'hospital', 'clinic']
+      : ['hospital', 'clinic', 'medical centre'];
+
+  const seen = new Set<string>();
+  const out: RawClinicCandidate[] = [];
+
+  for (const term of terms) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
+        term
+      )}&viewbox=${viewbox}&bounded=1&limit=10&addressdetails=1`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'MediMateAI/1.0 (healthcare-discovery)' },
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const items: any[] = await res.json();
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        const iLat = Number(item.lat);
+        const iLng = Number(item.lon);
+        if (!Number.isFinite(iLat) || !Number.isFinite(iLng)) continue;
+        const rawName = String(item.name || item.display_name?.split(',')[0] || '').trim();
+        if (!rawName) continue;
+        const dedup = `${rawName.toLowerCase()}-${iLat.toFixed(3)}-${iLng.toFixed(3)}`;
+        if (seen.has(dedup)) continue;
+        seen.add(dedup);
+
+        const facilityType: 'clinic' | 'hospital' | 'practice' =
+          item.type === 'hospital' || /\bhospital\b/i.test(rawName) ? 'hospital' : 'clinic';
+
+        out.push({
+          id: `osm-nom-${item.place_id || dedup}`,
+          name: rawName,
+          facilityType,
+          doctorName: null,
+          doctorCredentialsVerified: false,
+          specialization: params.specialty,
+          matchedSpecialties: [params.specialty],
+          address: String(item.display_name || 'Address from OpenStreetMap'),
+          city: item.address?.city || item.address?.town || item.address?.state_district,
+          pincode: item.address?.postcode,
+          lat: iLat,
+          lng: iLng,
+          phone: null,
+          websiteUrl: null,
+          bookingUrl: null,
+          imageUrl: null,
+          operatingHoursText: null,
+          consultationFee: null,
+          bookingMode: 'external_contact',
+          providerSource: 'openstreetmap',
+          providerVerified: false,
+          googleMapsUri: `https://www.google.com/maps/search/?api=1&query=${iLat},${iLng}`,
+        });
+      }
+      if (out.length >= 12) break;
+    } catch {
+      // Ignore individual term timeout
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return out.slice(0, 15);
+}
+
 async function searchOpenStreetMapClinics(params: {
   lat: number;
   lng: number;
@@ -331,97 +467,112 @@ async function searchOpenStreetMapClinics(params: {
       node["healthcare"~"^(clinic|doctor|hospital|dentist|centre)$"](around:${r},${params.lat},${params.lng});
       way["healthcare"~"^(clinic|doctor|hospital|dentist|centre)$"](around:${r},${params.lat},${params.lng});
     );
-    out center 35;
+    out center 40;
   `;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 11000);
-  try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'MediMateAI/1.0 (healthcare-discovery)',
-      },
-      body: `data=${encodeURIComponent(overpassQuery)}`,
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const data: any = await res.json();
-    const elements: any[] = Array.isArray(data.elements) ? data.elements : [];
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  ];
 
-    const seenNames = new Set<string>();
-    const out: RawClinicCandidate[] = [];
-
-    for (const el of elements) {
-      const tags: Record<string, string> = el.tags || {};
-      const name = (tags.name || '').trim();
-      if (!name) continue;
-      if (!params.allowGeneralFallback && !isOsmFacilitySuitable(tags, params.specialty)) continue;
-
-      const elLat = typeof el.lat === 'number' ? el.lat : Number(el.center?.lat);
-      const elLng = typeof el.lon === 'number' ? el.lon : Number(el.center?.lon);
-      if (!Number.isFinite(elLat) || !Number.isFinite(elLng)) continue;
-
-      const dedupKey = `${name.toLowerCase()}-${elLat.toFixed(3)}-${elLng.toFixed(3)}`;
-      if (seenNames.has(dedupKey)) continue;
-      seenNames.add(dedupKey);
-
-      const addressParts = [
-        tags['addr:housenumber'],
-        tags['addr:street'],
-        tags['addr:suburb'] || tags['addr:neighbourhood'],
-        tags['addr:city'] || tags['addr:town'],
-        tags['addr:postcode'],
-      ].filter(Boolean);
-
-      const address =
-        tags['addr:full'] ||
-        (addressParts.length > 0 ? addressParts.join(', ') : 'Address not listed in OpenStreetMap');
-
-      const phone = tags.phone || tags['contact:phone'] || tags['contact:mobile'] || null;
-      const website = tags.website || tags['contact:website'] || null;
-      const matchedSpecialties = inferOsmSpecialtyMatches(tags, params.specialty);
-      const facilityType: 'clinic' | 'hospital' | 'practice' =
-        tags.amenity === 'hospital' || tags.healthcare === 'hospital'
-          ? 'hospital'
-          : tags.amenity === 'doctors' || tags.healthcare === 'doctor'
-          ? 'practice'
-          : 'clinic';
-
-      out.push({
-        id: `osm-${el.type}-${el.id}`,
-        name,
-        facilityType,
-        doctorName: tags['doctor:name'] || null,
-        doctorCredentialsVerified: false,
-        specialization: matchedSpecialties.includes(params.specialty)
-          ? params.specialty
-          : matchedSpecialties[0] || params.specialty,
-        matchedSpecialties,
-        address,
-        city: tags['addr:city'] || undefined,
-        pincode: tags['addr:postcode'] || undefined,
-        lat: elLat,
-        lng: elLng,
-        phone,
-        websiteUrl: website,
-        bookingUrl: website,
-        imageUrl: null,
-        operatingHoursText: tags.opening_hours || null,
-        consultationFee: null,
-        bookingMode: 'external_contact',
-        providerSource: 'openstreetmap',
-        providerVerified: false,
+  for (const endpoint of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': 'MediMateAI/1.0 (healthcare-discovery)',
+        },
+        body: `data=${encodeURIComponent(overpassQuery)}`,
+        signal: controller.signal,
       });
-    }
+      if (!res.ok) continue;
+      const data: any = await res.json();
+      const elements: any[] = Array.isArray(data.elements) ? data.elements : [];
 
-    return out.slice(0, 15);
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+      const seenNames = new Set<string>();
+      const out: RawClinicCandidate[] = [];
+
+      for (const el of elements) {
+        const tags: Record<string, string> = el.tags || {};
+        const name = (tags.name || '').trim();
+        if (!name) continue;
+        if (!params.allowGeneralFallback && !isOsmFacilitySuitable(tags, params.specialty)) continue;
+
+        const elLat = typeof el.lat === 'number' ? el.lat : Number(el.center?.lat);
+        const elLng = typeof el.lon === 'number' ? el.lon : Number(el.center?.lon);
+        if (!Number.isFinite(elLat) || !Number.isFinite(elLng)) continue;
+
+        const dedupKey = `${name.toLowerCase()}-${elLat.toFixed(3)}-${elLng.toFixed(3)}`;
+        if (seenNames.has(dedupKey)) continue;
+        seenNames.add(dedupKey);
+
+        const addressParts = [
+          tags['addr:housenumber'],
+          tags['addr:street'],
+          tags['addr:suburb'] || tags['addr:neighbourhood'],
+          tags['addr:city'] || tags['addr:town'],
+          tags['addr:postcode'],
+        ].filter(Boolean);
+
+        const address =
+          tags['addr:full'] ||
+          (addressParts.length > 0 ? addressParts.join(', ') : 'Address not listed in OpenStreetMap');
+
+        const phone = tags.phone || tags['contact:phone'] || tags['contact:mobile'] || null;
+        const website = tags.website || tags['contact:website'] || null;
+        const matchedSpecialties = inferOsmSpecialtyMatches(tags, params.specialty);
+        const facilityType: 'clinic' | 'hospital' | 'practice' =
+          tags.amenity === 'hospital' || tags.healthcare === 'hospital'
+            ? 'hospital'
+            : tags.amenity === 'doctors' || tags.healthcare === 'doctor'
+            ? 'practice'
+            : 'clinic';
+
+        out.push({
+          id: `osm-${el.type}-${el.id}`,
+          name,
+          facilityType,
+          doctorName: tags['doctor:name'] || null,
+          doctorCredentialsVerified: false,
+          specialization: matchedSpecialties.includes(params.specialty)
+            ? params.specialty
+            : matchedSpecialties[0] || params.specialty,
+          matchedSpecialties,
+          address,
+          city: tags['addr:city'] || undefined,
+          pincode: tags['addr:postcode'] || undefined,
+          lat: elLat,
+          lng: elLng,
+          phone,
+          websiteUrl: website,
+          bookingUrl: website,
+          imageUrl: null,
+          operatingHoursText: tags.opening_hours || null,
+          consultationFee: null,
+          bookingMode: 'external_contact',
+          providerSource: 'openstreetmap',
+          providerVerified: false,
+          googleMapsUri: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+            `${name} ${address !== 'Address not listed in OpenStreetMap' ? address : ''}`
+          )}`,
+        });
+      }
+
+      if (out.length > 0) {
+        return out.slice(0, 18);
+      }
+    } catch {
+      // Try next Overpass mirror
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  return searchNominatimHealthcareFallback(params);
 }
 
 function mergeClinicCandidates(
@@ -468,9 +619,9 @@ export async function discoverNearbyClinics(params: {
 
   const runSearchPass = async (
     radiusMeters: number,
-    options: { allowGeneralFallback?: boolean; includeOnlineAvailable?: boolean; allowAnySpecialty?: boolean } = {}
+    options: { allowGeneralFallback?: boolean; allowAnySpecialty?: boolean } = {}
   ): Promise<RawClinicCandidate[]> => {
-    const internalMaxKm = Math.max(30, Math.round(radiusMeters / 1000));
+    const internalMaxKm = Math.max(10, Math.round(radiusMeters / 1000));
     const internalCandidates =
       params.includeInternalDb === false
         ? []
@@ -478,7 +629,7 @@ export async function discoverNearbyClinics(params: {
             maxSearchRadiusKm: internalMaxKm,
             locationCity: params.locationCity,
             locationPincode: params.locationPincode,
-            includeOnlineAvailable: options.includeOnlineAvailable,
+            includeOnlineAvailable: false,
             allowAnySpecialty: options.allowAnySpecialty,
           });
 
@@ -506,6 +657,15 @@ export async function discoverNearbyClinics(params: {
           allowGeneralFallback: options.allowGeneralFallback,
           locationLabel: params.locationLabel,
         });
+        if (externalCandidates.length === 0) {
+          externalCandidates = await searchOpenStreetMapClinics({
+            lat: params.lat,
+            lng: params.lng,
+            radiusMeters,
+            specialty: cls.specialty,
+            allowGeneralFallback: options.allowGeneralFallback,
+          });
+        }
       } else {
         externalCandidates = await searchOpenStreetMapClinics({
           lat: params.lat,
@@ -547,12 +707,11 @@ export async function discoverNearbyClinics(params: {
     }
   }
 
-  // Stage 3: Broaden to actual-location general hospitals/clinics and available MediMate doctors
+  // Stage 3: Broaden to actual-location general hospitals/clinics within radius (never leak distant seeded cities)
   if (merged.length === 0) {
     const fallbackRadius = Math.max(searchedRadiusMeters, 50000);
     const fallbackMerged = await runSearchPass(fallbackRadius, {
       allowGeneralFallback: true,
-      includeOnlineAvailable: true,
       allowAnySpecialty: true,
     });
     if (fallbackMerged.length > 0) {
@@ -563,7 +722,7 @@ export async function discoverNearbyClinics(params: {
       warnings.push(
         `No dedicated ${cls.specialty} clinics were found within ${Math.round(fallbackRadius / 1000)} km. Showing available hospitals/clinics near ${
           params.locationLabel || params.locationCity || 'your location'
-        } and online-available MediMate doctors.`
+        }.`
       );
     }
   }

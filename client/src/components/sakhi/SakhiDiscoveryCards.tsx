@@ -331,6 +331,12 @@ export const ClinicResultCard: React.FC<ClinicCardProps> = ({
         )}
         <div className="min-w-0 flex-1">
           <h4 className="font-bold text-midnight-950 text-[13px] leading-snug">{clinic.name}</h4>
+          {typeof clinic.rating === 'number' && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-1.5 py-0.5 mt-0.5">
+              ★ {clinic.rating.toFixed(1)}
+              {typeof clinic.userRatingCount === 'number' ? ` (${clinic.userRatingCount})` : ''}
+            </span>
+          )}
           <p className="text-[11px] text-teal-700 font-semibold flex items-center gap-1 mt-0.5">
             <Stethoscope className="w-3 h-3 shrink-0" />
             {clinic.doctorName

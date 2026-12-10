@@ -166,14 +166,24 @@ export const api = {
     return request<any>('/sakhi/transcribe', { method: 'POST', body: formData });
   },
   explainReportWithSakhi: (reportId: string) => request<any>(`/sakhi/explain-report/${reportId}`, { method: 'POST' }),
-  getSakhiSession: (sessionId?: string) =>
-    request<any>(`/sakhi/session${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
-  getSakhiSessions: () => request<any>('/sakhi/sessions'),
+  getSakhiSession: (sessionId?: string, language?: 'en' | 'kn') => {
+    const qs = new URLSearchParams();
+    if (sessionId) qs.set('sessionId', sessionId);
+    if (language) qs.set('language', language);
+    const suffix = qs.toString();
+    return request<any>(`/sakhi/session${suffix ? `?${suffix}` : ''}`);
+  },
+  getSakhiSessions: (language?: 'en' | 'kn') =>
+    request<any>(`/sakhi/sessions${language ? `?language=${language}` : ''}`),
   deleteSakhiSession: (sessionId: string) =>
     request<any>(`/sakhi/sessions/${sessionId}`, { method: 'DELETE' }),
   uploadSakhiFile: (formData: FormData) =>
     request<any>('/sakhi/upload', { method: 'POST', body: formData }),
-  resetSakhiSession: () => request<any>('/sakhi/session/reset', { method: 'POST' }),
+  resetSakhiSession: (language: 'en' | 'kn' = 'en') =>
+    request<any>('/sakhi/session/reset', {
+      method: 'POST',
+      body: JSON.stringify({ language }),
+    }),
   getSakhiAuditLogs: () => request<any>('/sakhi/audit-logs'),
 
   // Personal Assistant Contacts & Reminders

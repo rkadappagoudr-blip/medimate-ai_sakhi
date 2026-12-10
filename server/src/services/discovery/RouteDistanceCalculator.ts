@@ -16,6 +16,7 @@ export interface RouteMetrics {
   distanceStatus: 'verified' | 'unavailable';
   routeSummary: string | null;
   directionsUrl: string;
+  routePolyline?: Array<[number, number]>;
 }
 
 export interface RoutingProvider {
@@ -23,7 +24,45 @@ export interface RoutingProvider {
     origin: { lat: number; lng: number },
     destination: { lat: number; lng: number },
     travelMode: TravelMode
-  ): Promise<{ distanceMeters: number; durationSeconds: number; summary?: string } | null>;
+  ): Promise<{
+    distanceMeters: number;
+    durationSeconds: number;
+    summary?: string;
+    routePolyline?: Array<[number, number]>;
+  } | null>;
+}
+
+function decodeGooglePolyline(encoded: string): Array<[number, number]> {
+  const points: Array<[number, number]> = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < encoded.length) {
+    let shift = 0;
+    let result = 0;
+    let b: number;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lat += dlat;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lng += dlng;
+
+    points.push([lat / 1e5, lng / 1e5]);
+  }
+  return points;
 }
 
 function buildDirectionsUrl(
@@ -40,7 +79,12 @@ async function computeGoogleRoute(
   dest: { lat: number; lng: number },
   travelMode: TravelMode,
   apiKey: string
-): Promise<{ distanceMeters: number; durationSeconds: number; summary?: string } | null> {
+): Promise<{
+  distanceMeters: number;
+  durationSeconds: number;
+  summary?: string;
+  routePolyline?: Array<[number, number]>;
+} | null> {
   const googleTravelMode =
     travelMode === 'walking' ? 'WALK' : travelMode === 'two_wheeler' ? 'TWO_WHEELER' : 'DRIVE';
 
@@ -52,7 +96,7 @@ async function computeGoogleRoute(
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.description',
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline',
       },
       body: JSON.stringify({
         origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lng } } },
@@ -66,10 +110,14 @@ async function computeGoogleRoute(
     const route = Array.isArray(data.routes) ? data.routes[0] : null;
     if (!route || typeof route.distanceMeters !== 'number') return null;
     const sec = parseInt(String(route.duration || '0s').replace('s', ''), 10);
+    const encodedPolyline = route.polyline?.encodedPolyline;
     return {
       distanceMeters: route.distanceMeters,
       durationSeconds: Number.isFinite(sec) ? sec : 0,
       summary: route.description || undefined,
+      routePolyline: typeof encodedPolyline === 'string' && encodedPolyline.length > 0
+        ? decodeGooglePolyline(encodedPolyline)
+        : undefined,
     };
   } catch {
     return null;
@@ -82,9 +130,14 @@ async function computeOsrmRoute(
   origin: { lat: number; lng: number },
   dest: { lat: number; lng: number },
   travelMode: TravelMode
-): Promise<{ distanceMeters: number; durationSeconds: number; summary?: string } | null> {
+): Promise<{
+  distanceMeters: number;
+  durationSeconds: number;
+  summary?: string;
+  routePolyline?: Array<[number, number]>;
+} | null> {
   const profile = travelMode === 'walking' ? 'foot' : 'driving';
-  const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${dest.lng},${dest.lat}?overview=false`;
+  const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${dest.lng},${dest.lat}?overview=simplified&geometries=geojson`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7000);
@@ -97,6 +150,13 @@ async function computeOsrmRoute(
     const data: any = await res.json();
     const route = Array.isArray(data.routes) ? data.routes[0] : null;
     if (!route || typeof route.distance !== 'number' || typeof route.duration !== 'number') return null;
+    const coords = Array.isArray(route.geometry?.coordinates)
+      ? route.geometry.coordinates
+          .filter((pair: unknown): pair is [number, number] =>
+            Array.isArray(pair) && pair.length >= 2 && Number.isFinite(pair[0]) && Number.isFinite(pair[1])
+          )
+          .map((pair: [number, number]): [number, number] => [pair[1], pair[0]])
+      : undefined;
     const modeLabel =
       travelMode === 'two_wheeler'
         ? 'Road route via OSRM (car road network; two-wheeler estimate)'
@@ -107,6 +167,7 @@ async function computeOsrmRoute(
       distanceMeters: route.distance,
       durationSeconds: route.duration,
       summary: modeLabel,
+      routePolyline: coords && coords.length >= 2 ? coords : undefined,
     };
   } catch {
     return null;
@@ -131,13 +192,21 @@ export async function calculateRouteMetricsBatch(
   await Promise.all(
     destinations.map(async dest => {
       const directionsUrl = buildDirectionsUrl(origin, dest, travelMode);
-      let raw: { distanceMeters: number; durationSeconds: number; summary?: string } | null = null;
+      let raw: {
+        distanceMeters: number;
+        durationSeconds: number;
+        summary?: string;
+        routePolyline?: Array<[number, number]>;
+      } | null = null;
 
       try {
         if (providerOverride) {
           raw = await providerOverride.computeRoute(origin, dest, travelMode);
         } else if (googleKey) {
           raw = await computeGoogleRoute(origin, dest, travelMode, googleKey);
+          if (!raw) {
+            raw = await computeOsrmRoute(origin, dest, travelMode);
+          }
         } else {
           raw = await computeOsrmRoute(origin, dest, travelMode);
         }
@@ -153,6 +222,7 @@ export async function calculateRouteMetricsBatch(
           distanceStatus: 'verified',
           routeSummary: raw.summary || null,
           directionsUrl,
+          routePolyline: raw.routePolyline,
         });
       } else {
         metricsById.set(dest.id, {

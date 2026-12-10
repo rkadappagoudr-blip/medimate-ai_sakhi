@@ -367,29 +367,33 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {/* Quick English <-> Kannada Switcher */}
+          {/* Separate Chat Sheet Switcher: English Chat vs Kannada Chat */}
           <div
             className="flex items-center bg-white/15 rounded-xl p-0.5 border border-white/25"
-            role="group"
-            aria-label="Conversation language"
+            role="tablist"
+            aria-label="Separate language chat sheets"
           >
             <button
               type="button"
+              role="tab"
+              aria-selected={language === 'en'}
               onClick={() => setLanguage('en')}
-              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
+              className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
                 language === 'en' ? 'bg-white text-[#0D47A1] shadow-xs' : 'text-white/90 hover:text-white'
               }`}
             >
-              EN
+              English Chat
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={language === 'kn'}
               onClick={() => setLanguage('kn')}
-              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
+              className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
                 language === 'kn' ? 'bg-white text-[#0D47A1] shadow-xs' : 'text-white/90 hover:text-white'
               }`}
             >
-              ಕನ್ನಡ
+              ಕನ್ನಡ Chat
             </button>
           </div>
 

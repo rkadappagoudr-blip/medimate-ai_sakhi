@@ -297,11 +297,13 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
     const firstSessionId = knShift.body.data.sessionId;
     expect(firstSessionId).toBeTruthy();
 
-    // 2. Start a second conversation session
+    // 2. Start a second conversation session specifically in Kannada
     const resetRes = await invokeApp('POST', '/api/sakhi/session/reset', {
       headers: { Authorization: `Bearer ${patientToken}` },
+      body: { language: 'kn' },
     });
     expect(resetRes.status).toBe(200);
+    expect(resetRes.body.data.language).toBe('kn');
     const secondSessionId = resetRes.body.data.id;
     expect(secondSessionId).not.toBe(firstSessionId);
 
@@ -342,7 +344,7 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
     expect(uploadRes.body.data.reportContext.extractedText).toContain('Hemoglobin: 13.8 g/dL');
     expect(uploadRes.body.data.reply).toMatch(/[\u0C80-\u0CFF]/);
 
-    // 4. Verify previous sessions list contains both sessions & reloading preserves attachment
+    // 4. Verify English & Kannada previous sessions are cleanly partitioned & reloading preserves attachment
     const sessionsRes = await invokeApp('GET', '/api/sakhi/sessions', {
       headers: { Authorization: `Bearer ${patientToken}` },
     });
@@ -350,7 +352,21 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
     expect(sessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(true);
     expect(sessionsRes.body.data.some((s: any) => s.id === secondSessionId)).toBe(true);
 
-    const reloadSecond = await invokeApp('GET', `/api/sakhi/session?sessionId=${secondSessionId}`, {
+    const enSessionsRes = await invokeApp('GET', '/api/sakhi/sessions?language=en', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    expect(enSessionsRes.status).toBe(200);
+    expect(enSessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(true);
+    expect(enSessionsRes.body.data.some((s: any) => s.id === secondSessionId)).toBe(false);
+
+    const knSessionsRes = await invokeApp('GET', '/api/sakhi/sessions?language=kn', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    expect(knSessionsRes.status).toBe(200);
+    expect(knSessionsRes.body.data.some((s: any) => s.id === secondSessionId)).toBe(true);
+    expect(knSessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(false);
+
+    const reloadSecond = await invokeApp('GET', `/api/sakhi/session?sessionId=${secondSessionId}&language=kn`, {
       headers: { Authorization: `Bearer ${patientToken}` },
     });
     expect(reloadSecond.status).toBe(200);

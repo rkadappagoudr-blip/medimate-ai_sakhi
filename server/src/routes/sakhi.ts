@@ -136,9 +136,10 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
     ];
     const hasEmergency = urgentKeywords.some(kw => message.toLowerCase().includes(kw));
 
-    // Hydrate persisted session context when authenticated user didn't pass explicit history/taskState
+    // Hydrate persisted session context strictly partitioned by active chat language (en vs kn)
+    const chatLanguage: 'en' | 'kn' = language === 'kn' ? 'kn' : 'en';
     const persistedSession = req.user?.userId
-      ? loadOrCreateSakhiSession(req.user.userId, context?.sessionId)
+      ? loadOrCreateSakhiSession(req.user.userId, context?.sessionId, chatLanguage, true)
       : null;
 
     let agentResult = await handleSakhiAgent(message, {
@@ -217,6 +218,7 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
         userId: req.user.userId,
         userMessage: message.trim(),
         sakhiReply: agentResult.reply,
+        language: chatLanguage,
         taskState: agentResult.taskState || agentResult.memoryPatch?.taskState || persistedSession.taskState,
         sessionMemory: updatedSessionMemory,
         taskPlan: agentResult.taskPlan,
@@ -375,7 +377,7 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
     };
 
     const user = queryOne('SELECT full_name FROM users WHERE id = ?', [userId]);
-    const persistedSession = loadOrCreateSakhiSession(userId, requestedSessionId);
+    const persistedSession = loadOrCreateSakhiSession(userId, requestedSessionId, lang, true);
 
     const userDisplayMessage = customPrompt
       ? `${customPrompt} (Attached: ${originalName})`
@@ -447,6 +449,7 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
       userId,
       userMessage: userDisplayMessage,
       sakhiReply: replyText,
+      language: lang,
       taskState: persistedSession.taskState,
       sessionMemory: updatedSessionMemory,
       toolsUsed,
@@ -480,10 +483,12 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
   }
 });
 
-// List all previous Sakhi conversation sessions for the user
+// List previous Sakhi conversation sessions for the user (optionally filtered by language)
 router.get('/sessions', authenticateToken, (req: Request, res: Response): void => {
   try {
-    const sessions = listSakhiSessions(req.user!.userId);
+    const rawLang = String(req.query.language || '');
+    const langFilter: 'en' | 'kn' | undefined = rawLang === 'kn' ? 'kn' : rawLang === 'en' ? 'en' : undefined;
+    const sessions = listSakhiSessions(req.user!.userId, langFilter);
     res.json({ success: true, data: sessions });
   } catch {
     res.status(500).json({ success: false, error: 'Failed to list previous conversations' });
@@ -507,7 +512,11 @@ router.delete('/sessions/:id', authenticateToken, (req: Request, res: Response):
 // Load persisted conversation session, task state & user memory (authenticated)
 router.get('/session', authenticateToken, (req: Request, res: Response): void => {
   try {
-    const session = loadOrCreateSakhiSession(req.user!.userId, String(req.query.sessionId || '') || undefined);
+    const requestedSessionId = String(req.query.sessionId || '') || undefined;
+    const hasLangQuery = req.query.language === 'kn' || req.query.language === 'en';
+    const lang: 'en' | 'kn' = req.query.language === 'kn' ? 'kn' : 'en';
+    const enforceLang = hasLangQuery || !requestedSessionId;
+    const session = loadOrCreateSakhiSession(req.user!.userId, requestedSessionId, lang, enforceLang);
     const memories = getUserMemories(req.user!.userId);
     res.json({ success: true, data: { ...session, memories } });
   } catch {
@@ -515,10 +524,11 @@ router.get('/session', authenticateToken, (req: Request, res: Response): void =>
   }
 });
 
-// Start a fresh persisted session
+// Start a fresh persisted session for the active language sheet
 router.post('/session/reset', authenticateToken, (req: Request, res: Response): void => {
   try {
-    const session = resetSakhiSession(req.user!.userId);
+    const lang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
+    const session = resetSakhiSession(req.user!.userId, lang);
     res.json({ success: true, data: session });
   } catch {
     res.status(500).json({ success: false, error: 'Failed to reset Sakhi session' });

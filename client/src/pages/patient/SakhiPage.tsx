@@ -54,7 +54,9 @@ export const SakhiPage: React.FC = () => {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-black text-[#0D47A1]">
             <History className="w-4 h-4 text-[#26A69A]" />
-            <span>{language === 'kn' ? 'ಹಿಂದಿನ ಸಂಭಾಷಣೆಗಳು' : 'Previous Conversations'}</span>
+            <span>
+              {language === 'kn' ? 'ಕನ್ನಡ ಹಿಂದಿನ ಚಾಟ್‌ಗಳು' : 'English Chat History'}
+            </span>
           </div>
           {mobileHistoryOpen && (
             <button
@@ -68,6 +70,40 @@ export const SakhiPage: React.FC = () => {
           )}
         </div>
 
+        {/* Separate Chat Sheet Tabs (English vs Kannada) */}
+        <div
+          className="grid grid-cols-2 gap-1.5 p-1 bg-white rounded-xl border border-[#D7EBFB]"
+          role="tablist"
+          aria-label="Language chat workspace tabs"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={language === 'en'}
+            onClick={() => setLanguage('en')}
+            className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${
+              language === 'en'
+                ? 'bg-[#0D47A1] text-white shadow-xs'
+                : 'text-midnight-700 hover:bg-[#F4F9FD]'
+            }`}
+          >
+            English Sheet
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={language === 'kn'}
+            onClick={() => setLanguage('kn')}
+            className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${
+              language === 'kn'
+                ? 'bg-teal-600 text-white shadow-xs'
+                : 'text-midnight-700 hover:bg-[#F4F9FD]'
+            }`}
+          >
+            ಕನ್ನಡ Sheet
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={() => {
@@ -77,7 +113,7 @@ export const SakhiPage: React.FC = () => {
           className="w-full py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
         >
           <Plus className="w-4 h-4" />
-          {language === 'kn' ? 'ಹೊಸ ಸಂಭಾಷಣೆ ಪ್ರಾರಂಭಿಸಿ' : 'New Conversation'}
+          {language === 'kn' ? 'ಹೊಸ ಕನ್ನಡ ಸಂಭಾಷಣೆ' : 'New English Chat'}
         </button>
 
         <div className="relative">

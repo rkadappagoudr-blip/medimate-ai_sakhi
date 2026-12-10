@@ -357,6 +357,9 @@ export interface DiscoveredClinic {
   websiteUrl: string | null;
   bookingUrl: string | null;
   imageUrl: string | null;
+  rating?: number | null;
+  userRatingCount?: number | null;
+  googleMapsUri?: string | null;
 
   // Strictly separated availability signals
   clinicOpenStatus: ClinicOpenStatus;
@@ -373,6 +376,7 @@ export interface DiscoveredClinic {
   distanceStatus: 'verified' | 'unavailable';
   routeSummary: string | null;
   directionsUrl: string;
+  routePolyline?: Array<[number, number]>;
 
   // Fees in INR (₹)
   consultationFee: number | null;
@@ -414,6 +418,7 @@ export interface DiscoverySearchResult {
   providerInfo: {
     placesProvider: 'google_places' | 'openstreetmap';
     routingProvider: 'google_routes' | 'osrm';
+    googleMapsConfigured?: boolean;
   };
   searchedAt: string;
 }

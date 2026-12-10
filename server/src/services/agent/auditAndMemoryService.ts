@@ -67,6 +67,7 @@ export interface SakhiSessionSummary {
   id: string;
   title: string;
   summary: string;
+  language: 'en' | 'kn';
   messageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -77,6 +78,7 @@ export interface PersistedSakhiSession {
   userId: string;
   title: string;
   summary: string;
+  language: 'en' | 'kn';
   taskState: Record<string, any>;
   sessionMemory: Record<string, any>;
   messages: Array<{
@@ -90,25 +92,52 @@ export interface PersistedSakhiSession {
   }>;
 }
 
-export function listSakhiSessions(userId: string): SakhiSessionSummary[] {
-  const rows = query(
-    `SELECT
-       s.id,
-       s.title,
-       s.summary,
-       s.created_at,
-       s.updated_at,
-       (SELECT COUNT(*) FROM sakhi_messages m WHERE m.session_id = s.id) as message_count
-     FROM sakhi_sessions s
-     WHERE s.user_id = ?
-     ORDER BY s.updated_at DESC, s.created_at DESC`,
-    [userId]
-  );
+const DEFAULT_TITLES = new Set([
+  'Sakhi Assistant Session',
+  'Sakhi English Chat',
+  'ಸಖಿ ಕನ್ನಡ ಚಾಟ್',
+]);
+
+function normalizeSessionLang(language?: string | null): 'en' | 'kn' {
+  return language === 'kn' ? 'kn' : 'en';
+}
+
+export function listSakhiSessions(userId: string, language?: 'en' | 'kn'): SakhiSessionSummary[] {
+  const rows = language
+    ? query(
+        `SELECT
+           s.id,
+           s.title,
+           s.summary,
+           COALESCE(s.language, 'en') as language,
+           s.created_at,
+           s.updated_at,
+           (SELECT COUNT(*) FROM sakhi_messages m WHERE m.session_id = s.id) as message_count
+         FROM sakhi_sessions s
+         WHERE s.user_id = ? AND COALESCE(s.language, 'en') = ?
+         ORDER BY s.updated_at DESC, s.created_at DESC`,
+        [userId, language]
+      )
+    : query(
+        `SELECT
+           s.id,
+           s.title,
+           s.summary,
+           COALESCE(s.language, 'en') as language,
+           s.created_at,
+           s.updated_at,
+           (SELECT COUNT(*) FROM sakhi_messages m WHERE m.session_id = s.id) as message_count
+         FROM sakhi_sessions s
+         WHERE s.user_id = ?
+         ORDER BY s.updated_at DESC, s.created_at DESC`,
+        [userId]
+      );
 
   return rows.map(r => ({
     id: r.id,
-    title: r.title || 'Sakhi Conversation',
+    title: r.title || (r.language === 'kn' ? 'ಸಖಿ ಕನ್ನಡ ಚಾಟ್' : 'Sakhi English Chat'),
     summary: r.summary || '',
+    language: normalizeSessionLang(r.language),
     messageCount: Number(r.message_count || 0),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -123,24 +152,36 @@ export function deleteSakhiSession(userId: string, sessionId: string): boolean {
   return true;
 }
 
-export function loadOrCreateSakhiSession(userId: string, sessionId?: string): PersistedSakhiSession {
+export function loadOrCreateSakhiSession(
+  userId: string,
+  sessionId?: string,
+  language: 'en' | 'kn' = 'en',
+  enforceLanguage = true
+): PersistedSakhiSession {
+  const targetLang = normalizeSessionLang(language);
   let row: any = null;
   if (sessionId) {
-    row = queryOne('SELECT * FROM sakhi_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+    const candidate = queryOne('SELECT * FROM sakhi_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+    if (candidate && (!enforceLanguage || normalizeSessionLang(candidate.language) === targetLang)) {
+      row = candidate;
+    }
   }
   if (!row) {
     row = queryOne(
-      'SELECT * FROM sakhi_sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1',
-      [userId]
+      `SELECT * FROM sakhi_sessions
+       WHERE user_id = ? AND COALESCE(language, 'en') = ?
+       ORDER BY updated_at DESC LIMIT 1`,
+      [userId, targetLang]
     );
   }
 
   if (!row) {
-    const newId = sessionId || uuidv4();
+    const newId = (!sessionId || enforceLanguage) ? uuidv4() : sessionId;
+    const defaultTitle = targetLang === 'kn' ? 'ಸಖಿ ಕನ್ನಡ ಚಾಟ್' : 'Sakhi English Chat';
     execute(
-      `INSERT INTO sakhi_sessions (id, user_id, title, summary, task_state_json, session_memory_json)
-       VALUES (?, ?, 'Sakhi Assistant Session', '', '{}', '{}')`,
-      [newId, userId]
+      `INSERT INTO sakhi_sessions (id, user_id, title, summary, language, task_state_json, session_memory_json)
+       VALUES (?, ?, ?, '', ?, '{}', '{}')`,
+      [newId, userId, defaultTitle, targetLang]
     );
     row = queryOne('SELECT * FROM sakhi_sessions WHERE id = ?', [newId]);
   }
@@ -187,25 +228,29 @@ export function loadOrCreateSakhiSession(userId: string, sessionId?: string): Pe
     };
   });
 
+  const resolvedLang = normalizeSessionLang(row?.language || targetLang);
   return {
     id: row.id,
     userId,
-    title: row.title || 'Sakhi Assistant Session',
+    title: row.title || (resolvedLang === 'kn' ? 'ಸಖಿ ಕನ್ನಡ ಚಾಟ್' : 'Sakhi English Chat'),
     summary: row.summary || '',
+    language: resolvedLang,
     taskState,
     sessionMemory,
     messages,
   };
 }
 
-export function resetSakhiSession(userId: string): PersistedSakhiSession {
+export function resetSakhiSession(userId: string, language: 'en' | 'kn' = 'en'): PersistedSakhiSession {
+  const targetLang = normalizeSessionLang(language);
   const newId = uuidv4();
+  const defaultTitle = targetLang === 'kn' ? 'ಸಖಿ ಕನ್ನಡ ಚಾಟ್' : 'Sakhi English Chat';
   execute(
-    `INSERT INTO sakhi_sessions (id, user_id, title, summary, task_state_json, session_memory_json)
-     VALUES (?, ?, 'Sakhi Assistant Session', '', '{}', '{}')`,
-    [newId, userId]
+    `INSERT INTO sakhi_sessions (id, user_id, title, summary, language, task_state_json, session_memory_json)
+     VALUES (?, ?, ?, '', ?, '{}', '{}')`,
+    [newId, userId, defaultTitle, targetLang]
   );
-  return loadOrCreateSakhiSession(userId, newId);
+  return loadOrCreateSakhiSession(userId, newId, targetLang, true);
 }
 
 export function persistSakhiTurn(params: {
@@ -213,13 +258,26 @@ export function persistSakhiTurn(params: {
   userId: string;
   userMessage: string;
   sakhiReply: string;
+  language?: 'en' | 'kn';
   taskState?: Record<string, any>;
   sessionMemory?: Record<string, any>;
   taskPlan?: AgentTaskPlan;
   toolsUsed?: string[];
   attachment?: SakhiAttachmentMeta;
 }): void {
-  const { sessionId, userId, userMessage, sakhiReply, taskState, sessionMemory, taskPlan, toolsUsed, attachment } = params;
+  const {
+    sessionId,
+    userId,
+    userMessage,
+    sakhiReply,
+    language = 'en',
+    taskState,
+    sessionMemory,
+    taskPlan,
+    toolsUsed,
+    attachment,
+  } = params;
+  const targetLang = normalizeSessionLang(language);
 
   try {
     const existing = queryOne('SELECT id, title, summary FROM sakhi_sessions WHERE id = ? AND user_id = ?', [
@@ -227,10 +285,11 @@ export function persistSakhiTurn(params: {
       userId,
     ]);
     if (!existing) {
+      const defaultTitle = targetLang === 'kn' ? 'ಸಖಿ ಕನ್ನಡ ಚಾಟ್' : 'Sakhi English Chat';
       execute(
-        `INSERT INTO sakhi_sessions (id, user_id, title, summary, task_state_json, session_memory_json)
-         VALUES (?, ?, 'Sakhi Assistant Session', '', '{}', '{}')`,
-        [sessionId, userId]
+        `INSERT INTO sakhi_sessions (id, user_id, title, summary, language, task_state_json, session_memory_json)
+         VALUES (?, ?, ?, '', ?, '{}', '{}')`,
+        [sessionId, userId, defaultTitle, targetLang]
       );
     }
 
@@ -256,15 +315,16 @@ export function persistSakhiTurn(params: {
       taskPlan?.goal ? ` | Goal: ${taskPlan.goal}` : ''
     }`;
 
-    const shouldSetTitle = !existing?.title || existing.title === 'Sakhi Assistant Session';
+    const shouldSetTitle = !existing?.title || DEFAULT_TITLES.has(existing.title);
     const derivedTitle = shouldSetTitle
       ? (attachment ? `File: ${attachment.fileName}` : userMessage).replace(/\s+/g, ' ').trim().slice(0, 56) ||
-        'Sakhi Conversation'
+        (targetLang === 'kn' ? 'ಸಖಿ ಕನ್ನಡ ಚಾಟ್' : 'Sakhi Conversation')
       : existing.title;
 
     execute(
       `UPDATE sakhi_sessions
        SET title = ?,
+           language = ?,
            task_state_json = ?,
            session_memory_json = ?,
            summary = ?,
@@ -272,6 +332,7 @@ export function persistSakhiTurn(params: {
        WHERE id = ? AND user_id = ?`,
       [
         derivedTitle,
+        targetLang,
         JSON.stringify(taskState || {}),
         JSON.stringify(sessionMemory || {}),
         compactSummary,

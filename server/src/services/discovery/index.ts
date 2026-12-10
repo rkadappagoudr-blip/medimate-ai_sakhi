@@ -227,6 +227,7 @@ export async function runSmartClinicDiscovery(
       distanceStatus: route.distanceStatus,
       routeSummary: route.routeSummary,
       directionsUrl: route.directionsUrl,
+      routePolyline: route.routePolyline,
       consultationFee: fee.consultationFee,
       feeCurrency: fee.feeCurrency,
       feeStatus: fee.feeStatus,
@@ -235,6 +236,9 @@ export async function runSmartClinicDiscovery(
       bookingMode: cand.bookingMode,
       providerSource: cand.providerSource,
       providerVerified: cand.providerVerified,
+      rating: cand.rating ?? null,
+      userRatingCount: cand.userRatingCount ?? null,
+      googleMapsUri: cand.googleMapsUri ?? null,
     };
   });
 
@@ -276,6 +280,7 @@ export async function runSmartClinicDiscovery(
       providerInfo: {
         placesProvider,
         routingProvider,
+        googleMapsConfigured: Boolean(process.env.GOOGLE_MAPS_API_KEY?.trim()),
       },
       searchedAt: new Date().toISOString(),
     },

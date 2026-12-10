@@ -430,6 +430,7 @@ function createTables(database: Database): void {
   ensureColumn('appointments', 'clinic_name', 'TEXT');
   ensureColumn('appointments', 'clinic_address', 'TEXT');
   ensureColumn('sakhi_messages', 'attachment_json', 'TEXT');
+  ensureColumn('sakhi_sessions', 'language', "TEXT NOT NULL DEFAULT 'en'");
 }
 
 /**

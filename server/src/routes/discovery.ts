@@ -52,6 +52,7 @@ router.get('/config', (_req: Request, res: Response): void => {
       placesProvider: hasGoogle ? 'google_places' : 'openstreetmap',
       routingProvider: hasGoogle ? 'google_routes' : 'osrm',
       supportsTwoWheelerExact: hasGoogle,
+      googleMapsConfigured: hasGoogle,
       medimateLiveBookingEnabled: true,
     },
   });

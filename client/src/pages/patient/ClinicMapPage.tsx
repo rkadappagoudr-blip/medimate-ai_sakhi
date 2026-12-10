@@ -20,6 +20,10 @@ import {
   ArrowLeft,
   Crosshair,
   CheckCircle2,
+  Star,
+  Layers,
+  Activity,
+  KeyRound,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../../components/ui/Button';
@@ -30,6 +34,51 @@ import type {
   LocationSuggestion,
   TravelMode,
 } from '../../../../shared/types';
+
+type MapStyleLayer = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
+
+let googleMapsScriptPromise: Promise<any> | null = null;
+
+function loadGoogleMapsSdk(apiKey: string): Promise<any> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  const w = window as any;
+  if (w.google?.maps?.Map) {
+    return Promise.resolve(w.google);
+  }
+  if (googleMapsScriptPromise) return googleMapsScriptPromise;
+
+  googleMapsScriptPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-medimate-gmaps="1"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve((window as any).google));
+      existing.addEventListener('error', () => reject(new Error('Failed to load Google Maps SDK')));
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.dataset.medimateGmaps = '1';
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
+      apiKey
+    )}&v=weekly&libraries=places,marker`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      if ((window as any).google?.maps?.Map) {
+        resolve((window as any).google);
+      } else {
+        googleMapsScriptPromise = null;
+        reject(new Error('Google Maps SDK loaded without Map constructor'));
+      }
+    };
+    script.onerror = () => {
+      googleMapsScriptPromise = null;
+      reject(new Error('Failed to load Google Maps SDK'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return googleMapsScriptPromise;
+}
 
 interface MapNavigationState {
   initialResult?: DiscoverySearchResult | null;
@@ -74,19 +123,75 @@ export const ClinicMapPage: React.FC = () => {
   );
   const [bookingClinic, setBookingClinic] = useState<DiscoveredClinic | null>(null);
 
+  const clientGoogleMapsKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const [googleMapsLoaded, setGoogleMapsLoaded] = useState(false);
+  const [googleMapsError, setGoogleMapsError] = useState<string | null>(null);
+  const [serverGoogleConfigured, setServerGoogleConfigured] = useState<boolean | null>(null);
+  const [mapStyle, setMapStyle] = useState<MapStyleLayer>('roadmap');
+  const [showTrafficLayer, setShowTrafficLayer] = useState(false);
+
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const leafletStreetLayerRef = useRef<L.TileLayer | null>(null);
+  const leafletSatLayerRef = useRef<L.TileLayer | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const clinicMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+
+  // Google Maps JS SDK refs (active when VITE_GOOGLE_MAPS_API_KEY is set)
+  const gMapRef = useRef<any>(null);
+  const gMarkersRef = useRef<Map<string, any>>(new Map());
+  const gUserMarkerRef = useRef<any>(null);
+  const gRadiusCircleRef = useRef<any>(null);
+  const gRoutePolylineRef = useRef<any>(null);
+  const gInfoWindowRef = useRef<any>(null);
+  const gTrafficLayerRef = useRef<any>(null);
+
   const watchIdRef = useRef<number | null>(null);
   const lastSearchedCoordsRef = useRef<{ lat: number; lng: number } | null>(
     navState.initialCoords ? { lat: navState.initialCoords.lat, lng: navState.initialCoords.lng } : null
   );
 
-  // Initialize Leaflet Map once
+  // Check backend Google Places & Routes configuration status
   useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
+    api
+      .getDiscoveryConfig()
+      .then(res => {
+        if (res.success && res.data) {
+          setServerGoogleConfigured(Boolean(res.data.googleMapsConfigured));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Load Google Maps JavaScript SDK (v=weekly) when client key is present
+  useEffect(() => {
+    if (!clientGoogleMapsKey) return;
+    let active = true;
+    loadGoogleMapsSdk(clientGoogleMapsKey)
+      .then(() => {
+        if (active) {
+          setGoogleMapsLoaded(true);
+          setGoogleMapsError(null);
+        }
+      })
+      .catch(err => {
+        if (active) {
+          setGoogleMapsLoaded(false);
+          setGoogleMapsError(err?.message || 'Could not load Google Maps SDK; falling back to OpenStreetMap.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [clientGoogleMapsKey]);
+
+  const useGoogleMapRenderer = Boolean(clientGoogleMapsKey && googleMapsLoaded && !googleMapsError);
+
+  // Initialize Map (Google Maps JS API if configured & loaded, otherwise modern Leaflet + Satellite)
+  useEffect(() => {
+    if (!mapContainerRef.current) return;
 
     const initLat =
       navState.initialResult?.location?.lat ??
@@ -97,17 +202,70 @@ export const ClinicMapPage: React.FC = () => {
       navState.initialCoords?.lng ??
       77.5946;
 
+    if (useGoogleMapRenderer) {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        markersLayerRef.current = null;
+        userLayerRef.current = null;
+        routeLayerRef.current = null;
+        clinicMarkersRef.current.clear();
+      }
+      const g = (window as any).google;
+      const gMap = new g.maps.Map(mapContainerRef.current, {
+        center: { lat: initLat, lng: initLng },
+        zoom: 13,
+        mapTypeId: mapStyle,
+        mapTypeControl: false,
+        fullscreenControl: true,
+        streetViewControl: true,
+        zoomControl: true,
+        scaleControl: true,
+        gestureHandling: 'greedy',
+      });
+      gMapRef.current = gMap;
+      gInfoWindowRef.current = new g.maps.InfoWindow();
+      gTrafficLayerRef.current = new g.maps.TrafficLayer();
+
+      return () => {
+        gMarkersRef.current.forEach(m => m.setMap?.(null));
+        gMarkersRef.current.clear();
+        gUserMarkerRef.current?.setMap?.(null);
+        gRadiusCircleRef.current?.setMap?.(null);
+        gRoutePolylineRef.current?.setMap?.(null);
+        gTrafficLayerRef.current?.setMap?.(null);
+        gMapRef.current = null;
+      };
+    }
+
+    if (mapInstanceRef.current) return;
+
     const map = L.map(mapContainerRef.current, {
       center: [initLat, initLng],
       zoom: 13,
       zoomControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
-    }).addTo(map);
+    const streetLayer = L.tileLayer(
+      'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+      {
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        maxZoom: 20,
+      }
+    );
+    const satLayer = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        attribution: 'Tiles &copy; Esri',
+        maxZoom: 19,
+      }
+    );
 
+    streetLayer.addTo(map);
+    leafletStreetLayerRef.current = streetLayer;
+    leafletSatLayerRef.current = satLayer;
+
+    routeLayerRef.current = L.layerGroup().addTo(map);
     userLayerRef.current = L.layerGroup().addTo(map);
     markersLayerRef.current = L.layerGroup().addTo(map);
     mapInstanceRef.current = map;
@@ -115,11 +273,39 @@ export const ClinicMapPage: React.FC = () => {
     return () => {
       map.remove();
       mapInstanceRef.current = null;
+      leafletStreetLayerRef.current = null;
+      leafletSatLayerRef.current = null;
       markersLayerRef.current = null;
       userLayerRef.current = null;
+      routeLayerRef.current = null;
       clinicMarkersRef.current.clear();
     };
-  }, []);
+  }, [useGoogleMapRenderer]);
+
+  // Sync map layer style (Roadmap/Satellite/Hybrid/Terrain) & Live Traffic
+  useEffect(() => {
+    if (useGoogleMapRenderer && gMapRef.current) {
+      gMapRef.current.setMapTypeId(mapStyle);
+      if (gTrafficLayerRef.current) {
+        gTrafficLayerRef.current.setMap(showTrafficLayer ? gMapRef.current : null);
+      }
+      return;
+    }
+
+    const map = mapInstanceRef.current;
+    const street = leafletStreetLayerRef.current;
+    const sat = leafletSatLayerRef.current;
+    if (!map || !street || !sat) return;
+
+    const wantsSat = mapStyle === 'satellite' || mapStyle === 'hybrid';
+    if (wantsSat) {
+      if (map.hasLayer(street)) map.removeLayer(street);
+      if (!map.hasLayer(sat)) map.addLayer(sat);
+    } else {
+      if (map.hasLayer(sat)) map.removeLayer(sat);
+      if (!map.hasLayer(street)) map.addLayer(street);
+    }
+  }, [mapStyle, showTrafficLayer, useGoogleMapRenderer]);
 
   // Cleanup geolocation watcher on unmount
   useEffect(() => {
@@ -290,22 +476,58 @@ export const ClinicMapPage: React.FC = () => {
     }
   }, []);
 
-  // Update User Blue-Dot Marker + Radius Circle on Map
+  // Update User Blue-Dot Marker + Radius Circle on Map (Google Maps & Leaflet)
   useEffect(() => {
+    const centerLat = discoveryResult?.location?.lat ?? trackedCoords?.lat;
+    const centerLng = discoveryResult?.location?.lng ?? trackedCoords?.lng;
+
+    if (useGoogleMapRenderer && gMapRef.current) {
+      const g = (window as any).google;
+      gUserMarkerRef.current?.setMap?.(null);
+      gRadiusCircleRef.current?.setMap?.(null);
+
+      if (typeof centerLat === 'number' && typeof centerLng === 'number') {
+        gUserMarkerRef.current = new g.maps.Marker({
+          position: { lat: centerLat, lng: centerLng },
+          map: gMapRef.current,
+          title: actualLocationLabel || 'Your Location',
+          zIndex: 900,
+          icon: {
+            path: g.maps.SymbolPath.CIRCLE,
+            scale: 9,
+            fillColor: '#1A73E8',
+            fillOpacity: 1,
+            strokeColor: '#FFFFFF',
+            strokeWeight: 3,
+          },
+        });
+
+        gRadiusCircleRef.current = new g.maps.Circle({
+          map: gMapRef.current,
+          center: { lat: centerLat, lng: centerLng },
+          radius: (discoveryResult?.searchRadiusKm || 6) * 1000,
+          strokeColor: '#0D9488',
+          strokeOpacity: 0.45,
+          strokeWeight: 1.5,
+          fillColor: '#14B8A6',
+          fillOpacity: 0.06,
+        });
+      }
+      return;
+    }
+
     const map = mapInstanceRef.current;
     const userLayer = userLayerRef.current;
     if (!map || !userLayer) return;
 
     userLayer.clearLayers();
-    const centerLat = discoveryResult?.location?.lat ?? trackedCoords?.lat;
-    const centerLng = discoveryResult?.location?.lng ?? trackedCoords?.lng;
 
     if (typeof centerLat === 'number' && typeof centerLng === 'number') {
       const userIcon = L.divIcon({
         className: 'medimate-user-pin',
         html: `<div style="position:relative;width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
-                 <span style="position:absolute;inset:-6px;border-radius:9999px;background:rgba(25,118,210,0.22);border:1px solid rgba(25,118,210,0.45);"></span>
-                 <span style="width:14px;height:14px;border-radius:9999px;background:#1976D2;border:2.5px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></span>
+                 <span style="position:absolute;inset:-6px;border-radius:9999px;background:rgba(26,115,232,0.22);border:1px solid rgba(26,115,232,0.45);"></span>
+                 <span style="width:14px;height:14px;border-radius:9999px;background:#1A73E8;border:2.5px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></span>
                </div>`,
         iconSize: [22, 22],
         iconAnchor: [11, 11],
@@ -328,30 +550,159 @@ export const ClinicMapPage: React.FC = () => {
         fillOpacity: 0.06,
       }).addTo(userLayer);
     }
-  }, [discoveryResult, trackedCoords, actualLocationLabel]);
+  }, [discoveryResult, trackedCoords, actualLocationLabel, useGoogleMapRenderer]);
 
-  // Update Clinic & Hospital Markers on Map and fit bounds
+  // Update Clinic Markers & Route Polyline (Google Maps & Leaflet)
   useEffect(() => {
+    const clinics = discoveryResult?.clinics || [];
+    const originLat = discoveryResult?.location?.lat ?? trackedCoords?.lat;
+    const originLng = discoveryResult?.location?.lng ?? trackedCoords?.lng;
+
+    if (useGoogleMapRenderer && gMapRef.current) {
+      const g = (window as any).google;
+      gMarkersRef.current.forEach(m => m.setMap?.(null));
+      gMarkersRef.current.clear();
+      gRoutePolylineRef.current?.setMap?.(null);
+
+      const bounds = new g.maps.LatLngBounds();
+      let pointsCount = 0;
+
+      if (typeof originLat === 'number' && typeof originLng === 'number') {
+        bounds.extend({ lat: originLat, lng: originLng });
+        pointsCount += 1;
+      }
+
+      clinics.forEach((clinic, index) => {
+        const isLive = clinic.bookingMode === 'medimate_live';
+        const isSelected = focusedClinic?.id === clinic.id;
+        const pinColor = isSelected ? '#EA4335' : isLive ? '#0D9488' : '#1A73E8';
+
+        const marker = new g.maps.Marker({
+          position: { lat: clinic.lat, lng: clinic.lng },
+          map: gMapRef.current,
+          title: clinic.name,
+          zIndex: isSelected ? 800 : 200,
+          label: {
+            text: String(index + 1),
+            color: '#FFFFFF',
+            fontWeight: '700',
+            fontSize: '11px',
+          },
+          icon: {
+            path: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z',
+            fillColor: pinColor,
+            fillOpacity: 1,
+            strokeColor: '#FFFFFF',
+            strokeWeight: 1.8,
+            scale: isSelected ? 1.8 : 1.5,
+            anchor: new g.maps.Point(12, 22),
+            labelOrigin: new g.maps.Point(12, 9.5),
+          },
+        });
+
+        marker.addListener('click', () => {
+          setFocusedClinic(clinic);
+          const safeName = clinic.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const safeAddr = clinic.address.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const ratingHtml =
+            typeof clinic.rating === 'number'
+              ? `<div style="font-size:11px;font-weight:700;color:#B45309;margin-bottom:2px;">★ ${clinic.rating.toFixed(1)}${
+                  typeof clinic.userRatingCount === 'number' ? ` (${clinic.userRatingCount} reviews)` : ''
+                }</div>`
+              : '';
+          const distText =
+            clinic.distanceKm !== null
+              ? `${clinic.distanceKm} km${clinic.durationMinutes ? ` (~${clinic.durationMinutes} min)` : ''}`
+              : 'Distance unavailable';
+          gInfoWindowRef.current?.setContent(
+            `<div style="min-width:200px;max-width:260px;font-family:system-ui,sans-serif;">
+               <div style="font-weight:800;font-size:13px;color:#0F172A;margin-bottom:2px;">${safeName}</div>
+               ${ratingHtml}
+               <div style="font-size:11px;font-weight:600;color:#0D9488;margin-bottom:3px;">${clinic.specialization}</div>
+               <div style="font-size:11px;color:#475569;margin-bottom:4px;">${safeAddr}</div>
+               <div style="font-size:11px;font-weight:700;color:#1E293B;">${distText} • ${clinic.feeDisplay}</div>
+             </div>`
+          );
+          gInfoWindowRef.current?.open(gMapRef.current, marker);
+        });
+
+        gMarkersRef.current.set(clinic.id, marker);
+        bounds.extend({ lat: clinic.lat, lng: clinic.lng });
+        pointsCount += 1;
+      });
+
+      // Draw live road route polyline to the focused clinic
+      if (focusedClinic) {
+        const pathPoints =
+          focusedClinic.routePolyline && focusedClinic.routePolyline.length >= 2
+            ? focusedClinic.routePolyline.map(([lat, lng]) => ({ lat, lng }))
+            : typeof originLat === 'number' && typeof originLng === 'number'
+            ? [
+                { lat: originLat, lng: originLng },
+                { lat: focusedClinic.lat, lng: focusedClinic.lng },
+              ]
+            : null;
+        if (pathPoints) {
+          gRoutePolylineRef.current = new g.maps.Polyline({
+            path: pathPoints,
+            geodesic: true,
+            strokeColor: '#1A73E8',
+            strokeOpacity: 0.9,
+            strokeWeight: 5,
+            map: gMapRef.current,
+          });
+        }
+      }
+
+      if (pointsCount > 1) {
+        gMapRef.current.fitBounds(bounds, 48);
+      } else if (pointsCount === 1 && typeof originLat === 'number' && typeof originLng === 'number') {
+        gMapRef.current.setCenter({ lat: originLat, lng: originLng });
+        gMapRef.current.setZoom(13);
+      }
+      return;
+    }
+
     const map = mapInstanceRef.current;
     const layer = markersLayerRef.current;
+    const routeLayer = routeLayerRef.current;
     if (!map || !layer) return;
 
     layer.clearLayers();
+    routeLayer?.clearLayers();
     clinicMarkersRef.current.clear();
 
-    const clinics = discoveryResult?.clinics || [];
     const boundsPoints: L.LatLngExpression[] = [];
 
-    const originLat = discoveryResult?.location?.lat ?? trackedCoords?.lat;
-    const originLng = discoveryResult?.location?.lng ?? trackedCoords?.lng;
     if (typeof originLat === 'number' && typeof originLng === 'number') {
       boundsPoints.push([originLat, originLng]);
+    }
+
+    // Draw road route polyline for currently focused clinic
+    if (routeLayer && focusedClinic) {
+      const polylineCoords: L.LatLngExpression[] | null =
+        focusedClinic.routePolyline && focusedClinic.routePolyline.length >= 2
+          ? focusedClinic.routePolyline
+          : typeof originLat === 'number' && typeof originLng === 'number'
+          ? [
+              [originLat, originLng],
+              [focusedClinic.lat, focusedClinic.lng],
+            ]
+          : null;
+      if (polylineCoords) {
+        L.polyline(polylineCoords, {
+          color: '#1A73E8',
+          weight: 5,
+          opacity: 0.85,
+          dashArray: focusedClinic.routePolyline ? undefined : '6 6',
+        }).addTo(routeLayer);
+      }
     }
 
     clinics.forEach((clinic, index) => {
       const isLive = clinic.bookingMode === 'medimate_live';
       const isSelected = focusedClinic?.id === clinic.id;
-      const pinColor = isSelected ? '#E11D48' : isLive ? '#0D9488' : '#1565C0';
+      const pinColor = isSelected ? '#EA4335' : isLive ? '#0D9488' : '#1A73E8';
 
       const markerIcon = L.divIcon({
         className: 'medimate-clinic-pin',
@@ -373,6 +724,12 @@ export const ClinicMapPage: React.FC = () => {
 
       const safeName = clinic.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const safeAddr = clinic.address.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const ratingHtml =
+        typeof clinic.rating === 'number'
+          ? `<div style="font-size:11px;font-weight:700;color:#B45309;margin-bottom:2px;">★ ${clinic.rating.toFixed(1)}${
+              typeof clinic.userRatingCount === 'number' ? ` (${clinic.userRatingCount})` : ''
+            }</div>`
+          : '';
       const distText =
         clinic.distanceKm !== null
           ? `${clinic.distanceKm} km${clinic.durationMinutes ? ` (~${clinic.durationMinutes} min)` : ''}`
@@ -381,6 +738,7 @@ export const ClinicMapPage: React.FC = () => {
       marker.bindPopup(
         `<div style="min-width:190px;font-family:system-ui,sans-serif;">
            <div style="font-weight:800;font-size:13px;color:#0F172A;margin-bottom:2px;">${safeName}</div>
+           ${ratingHtml}
            <div style="font-size:11px;font-weight:600;color:#0D9488;margin-bottom:4px;">${clinic.specialization}</div>
            <div style="font-size:11px;color:#475569;margin-bottom:4px;">${safeAddr}</div>
            <div style="font-size:11px;font-weight:700;color:#1E293B;">${distText} • ${clinic.feeDisplay}</div>
@@ -401,10 +759,19 @@ export const ClinicMapPage: React.FC = () => {
     } else if (boundsPoints.length === 1) {
       map.setView(boundsPoints[0], 13);
     }
-  }, [discoveryResult, focusedClinic?.id, trackedCoords]);
+  }, [discoveryResult, focusedClinic, trackedCoords, useGoogleMapRenderer]);
 
   const handleSelectClinicCard = (clinic: DiscoveredClinic) => {
     setFocusedClinic(clinic);
+    if (useGoogleMapRenderer && gMapRef.current) {
+      gMapRef.current.panTo({ lat: clinic.lat, lng: clinic.lng });
+      gMapRef.current.setZoom(15);
+      const gm = gMarkersRef.current.get(clinic.id);
+      if (gm && (window as any).google?.maps?.event) {
+        (window as any).google.maps.event.trigger(gm, 'click');
+      }
+      return;
+    }
     const map = mapInstanceRef.current;
     const marker = clinicMarkersRef.current.get(clinic.id);
     if (map) {
@@ -416,10 +783,16 @@ export const ClinicMapPage: React.FC = () => {
   };
 
   const handleRecenterOnUser = () => {
-    const map = mapInstanceRef.current;
     const lat = discoveryResult?.location?.lat ?? trackedCoords?.lat;
     const lng = discoveryResult?.location?.lng ?? trackedCoords?.lng;
-    if (map && typeof lat === 'number' && typeof lng === 'number') {
+    if (typeof lat !== 'number' || typeof lng !== 'number') return;
+    if (useGoogleMapRenderer && gMapRef.current) {
+      gMapRef.current.panTo({ lat, lng });
+      gMapRef.current.setZoom(14);
+      return;
+    }
+    const map = mapInstanceRef.current;
+    if (map) {
       map.flyTo([lat, lng], 14, { duration: 0.6 });
     }
   };
@@ -439,8 +812,19 @@ export const ClinicMapPage: React.FC = () => {
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E0F2F1] text-[#00796B] border border-[#B2DFDB] text-[11px] font-bold mb-1">
-                <LocateFixed className="w-3 h-3" /> Real-Time Clinic & Hospital Map
+              <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E0F2F1] text-[#00796B] border border-[#B2DFDB] text-[11px] font-bold">
+                  <LocateFixed className="w-3 h-3" /> Real-Time Clinic & Hospital Map
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    useGoogleMapRenderer
+                      ? 'bg-blue-50 text-[#1A73E8] border-blue-200'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {useGoogleMapRenderer ? 'Google Maps Live (v=weekly)' : 'OpenStreetMap Live Fallback'}
+                </span>
               </div>
               <h1 className="text-xl font-black text-[#26364A] font-display">
                 Find Nearby Clinics & Book Appointment
@@ -619,6 +1003,29 @@ export const ClinicMapPage: React.FC = () => {
           </div>
         </div>
 
+        {(!clientGoogleMapsKey || serverGoogleConfigured === false || googleMapsError) && (
+          <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-[#0D47A1] text-xs flex items-start gap-2">
+            <KeyRound className="w-4 h-4 text-[#1A73E8] shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold">Google Maps Live Data Setup: </span>
+              <span>
+                {googleMapsError
+                  ? `${googleMapsError} `
+                  : 'Currently using free real-time OpenStreetMap + OSRM routing. '}
+                To enable full Google Maps (Satellite, Live Traffic, Google Places Ratings & Routes), set{' '}
+                <code className="px-1 py-0.5 bg-white rounded border border-blue-200 font-mono text-[11px]">
+                  GOOGLE_MAPS_API_KEY
+                </code>{' '}
+                in <code className="font-mono text-[11px]">server/.env</code> and{' '}
+                <code className="px-1 py-0.5 bg-white rounded border border-blue-200 font-mono text-[11px]">
+                  VITE_GOOGLE_MAPS_API_KEY
+                </code>{' '}
+                in <code className="font-mono text-[11px]">client/.env</code>.
+              </span>
+            </div>
+          </div>
+        )}
+
         {discoveryError && (
           <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -695,9 +1102,18 @@ export const ClinicMapPage: React.FC = () => {
                         </span>
                         <div className="min-w-0">
                           <h3 className="text-sm font-bold text-midnight-950 truncate">{clinic.name}</h3>
-                          <p className="text-[11px] font-semibold text-teal-700">
-                            {clinic.doctorName ? `${clinic.doctorName} • ` : ''}
-                            {clinic.specialization}
+                          <p className="text-[11px] font-semibold text-teal-700 flex items-center gap-1.5 flex-wrap">
+                            <span>
+                              {clinic.doctorName ? `${clinic.doctorName} • ` : ''}
+                              {clinic.specialization}
+                            </span>
+                            {typeof clinic.rating === 'number' && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                                <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-500" />
+                                {clinic.rating.toFixed(1)}
+                                {typeof clinic.userRatingCount === 'number' ? ` (${clinic.userRatingCount})` : ''}
+                              </span>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -778,6 +1194,44 @@ export const ClinicMapPage: React.FC = () => {
         <div className="lg:col-span-7 relative bg-white rounded-3xl border border-[#D7EBFB] shadow-sm overflow-hidden min-h-[420px]">
           <div ref={mapContainerRef} className="w-full h-full z-0" />
 
+          {/* Floating Map Controls (Google Maps Style Layer/Traffic Switcher + Legend) */}
+          <div className="absolute top-3 left-3 z-[400] flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center bg-white/95 backdrop-blur-sm border border-midnight-200 rounded-xl p-0.5 shadow-md text-[11px] font-bold">
+              <Layers className="w-3.5 h-3.5 text-[#1A73E8] mx-1.5" />
+              {(
+                useGoogleMapRenderer
+                  ? (['roadmap', 'satellite', 'hybrid', 'terrain'] as const)
+                  : (['roadmap', 'satellite'] as const)
+              ).map(layerId => (
+                <button
+                  key={layerId}
+                  type="button"
+                  onClick={() => setMapStyle(layerId)}
+                  className={`px-2 py-1 rounded-lg capitalize transition-colors ${
+                    mapStyle === layerId ? 'bg-[#1A73E8] text-white' : 'text-midnight-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {layerId === 'roadmap' ? 'Map' : layerId}
+                </button>
+              ))}
+            </div>
+
+            {useGoogleMapRenderer && (
+              <button
+                type="button"
+                onClick={() => setShowTrafficLayer(v => !v)}
+                className={`px-2.5 py-1.5 rounded-xl border shadow-md text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
+                  showTrafficLayer
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white/95 text-midnight-800 border-midnight-200 hover:bg-slate-50'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Traffic
+              </button>
+            )}
+          </div>
+
           {/* Floating Map Legend & Recenter Button */}
           <div className="absolute top-3 right-3 z-[400] flex flex-col gap-2 items-end">
             <button
@@ -805,8 +1259,17 @@ export const ClinicMapPage: React.FC = () => {
           {focusedClinic && (
             <div className="absolute bottom-3 left-3 right-3 z-[400] bg-white/95 backdrop-blur-md rounded-2xl border border-[#D7EBFB] shadow-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-black text-midnight-950 truncate">{focusedClinic.name}</span>
+                  {typeof focusedClinic.rating === 'number' && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-bold border border-amber-200 shrink-0">
+                      <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                      {focusedClinic.rating.toFixed(1)}
+                      {typeof focusedClinic.userRatingCount === 'number'
+                        ? ` (${focusedClinic.userRatingCount})`
+                        : ''}
+                    </span>
+                  )}
                   {focusedClinic.bookingMode === 'medimate_live' && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 text-[10px] font-bold border border-teal-200 shrink-0">
                       <CheckCircle2 className="w-3 h-3" /> Instant Booking

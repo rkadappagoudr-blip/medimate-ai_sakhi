@@ -42,6 +42,7 @@ export interface SakhiSessionItem {
   id: string;
   title: string;
   summary: string;
+  language?: 'en' | 'kn';
   messageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -261,6 +262,10 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const persistedSessionIdRef = useRef<string | undefined>(undefined);
 
   const messagesRef = useRef<SakhiMessage[]>(messages);
+  const languageRef = useRef<'en' | 'kn'>(language);
+  const draftsByLangRef = useRef<
+    Partial<Record<'en' | 'kn', { messages: SakhiMessage[]; sessionId?: string; memory: SessionMemory }>>
+  >({});
   const activeContextRef = useRef<SakhiActiveContext>(activeContext);
   const pendingActionRef = useRef<PendingAssistantAction | null>(pendingAction);
   const sessionMemoryRef = useRef<SessionMemory>({});
@@ -271,6 +276,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
   useEffect(() => {
     activeContextRef.current = activeContext;
   }, [activeContext]);
@@ -348,39 +356,32 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [isAuthenticated, appendSakhiMessage]);
 
-  const setLanguage = useCallback((lang: 'en' | 'kn') => {
-    setLanguageState(lang);
-    try {
-      localStorage.setItem('medimate_sakhi_language', lang);
-    } catch {}
-    setMessages(prev => {
-      if (prev.length === 1 && prev[0].id.startsWith('welcome-')) {
-        return [createWelcomeMessage(lang)];
+  const refreshSessions = useCallback(
+    async (overrideLang?: 'en' | 'kn') => {
+      if (!isAuthenticated) {
+        setSessions([]);
+        return;
       }
-      return prev;
-    });
-  }, []);
-
-  const refreshSessions = useCallback(async () => {
-    if (!isAuthenticated) {
-      setSessions([]);
-      return;
-    }
-    setIsSessionsLoading(true);
-    try {
-      const res = await api.getSakhiSessions();
-      if (res.success && Array.isArray(res.data)) {
-        setSessions(res.data);
+      const targetLang = overrideLang || languageRef.current;
+      setIsSessionsLoading(true);
+      try {
+        const res = await api.getSakhiSessions(targetLang);
+        if (res.success && Array.isArray(res.data)) {
+          setSessions(res.data);
+        }
+      } catch {
+        // Non-fatal
+      } finally {
+        setIsSessionsLoading(false);
       }
-    } catch {
-      // Non-fatal
-    } finally {
-      setIsSessionsLoading(false);
-    }
-  }, [isAuthenticated]);
+    },
+    [isAuthenticated]
+  );
 
   const hydrateFromSessionPayload = useCallback(
-    (data: any) => {
+    (data: any, explicitLang?: 'en' | 'kn') => {
+      const targetLang: 'en' | 'kn' =
+        explicitLang || (data?.language === 'kn' ? 'kn' : data?.language === 'en' ? 'en' : languageRef.current);
       persistedSessionIdRef.current = data.id;
       setActiveSessionId(data.id);
       sessionMemoryRef.current = {
@@ -389,7 +390,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
       if (Array.isArray(data.messages) && data.messages.length > 0) {
         setMessages([
-          createWelcomeMessage(language),
+          createWelcomeMessage(targetLang),
           ...data.messages.map((m: any) => ({
             id: m.id,
             sender: m.sender,
@@ -401,21 +402,75 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           })),
         ]);
       } else {
-        setMessages([createWelcomeMessage(language)]);
+        setMessages([createWelcomeMessage(targetLang)]);
       }
     },
-    [language]
+    []
+  );
+
+  const setLanguage = useCallback(
+    (lang: 'en' | 'kn') => {
+      const prevLang = languageRef.current;
+      if (lang === prevLang) return;
+
+      activeChatSeqRef.current += 1;
+      stopSpeaking();
+
+      // Save current language sheet state locally before switching tabs
+      draftsByLangRef.current[prevLang] = {
+        messages: messagesRef.current,
+        sessionId: persistedSessionIdRef.current,
+        memory: sessionMemoryRef.current,
+      };
+
+      languageRef.current = lang;
+      setLanguageState(lang);
+      try {
+        localStorage.setItem('medimate_sakhi_language', lang);
+      } catch {}
+
+      setPendingAction(null);
+      setShowLocationPrompt(false);
+      setLocationPromptMeta(null);
+      setDiscoveryResult(null);
+      setDiscoveryError(null);
+      setSelectedBookingClinic(null);
+      setActiveTaskPlan(null);
+      setAppointmentOptions([]);
+      setConfirmedBooking(null);
+      setActiveContext(null);
+
+      const cached = draftsByLangRef.current[lang];
+      persistedSessionIdRef.current = cached?.sessionId;
+      setActiveSessionId(cached?.sessionId);
+      sessionMemoryRef.current = cached?.memory || {};
+      setMessages(cached?.messages && cached.messages.length > 0 ? cached.messages : [createWelcomeMessage(lang)]);
+
+      if (isAuthenticated) {
+        refreshSessions(lang);
+        api
+          .getSakhiSession(cached?.sessionId, lang)
+          .then(res => {
+            if (res.success && res.data && languageRef.current === lang) {
+              hydrateFromSessionPayload(res.data, lang);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [isAuthenticated, stopSpeaking, refreshSessions, hydrateFromSessionPayload]
   );
 
   useEffect(() => {
     if (isAuthenticated && user) {
+      const activeLang = languageRef.current;
       refreshAssistantData();
-      refreshSessions();
+      refreshSessions(activeLang);
       api
-        .getSakhiSession()
+        .getSakhiSession(undefined, activeLang)
         .then(res => {
-          if (res.success && res.data) {
-            hydrateFromSessionPayload(res.data);
+          if (res.success && res.data && languageRef.current === activeLang) {
+            hydrateFromSessionPayload(res.data, activeLang);
           }
         })
         .catch(() => {});
@@ -425,8 +480,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSessions([]);
       setActiveSessionId(undefined);
       persistedSessionIdRef.current = undefined;
+      draftsByLangRef.current = {};
     }
-  }, [isAuthenticated, user?.id, refreshAssistantData, refreshSessions]);
+  }, [isAuthenticated, user?.id, refreshAssistantData, refreshSessions, hydrateFromSessionPayload]);
 
   // Execute confirmed pending action
   const confirmPendingAction = useCallback(() => {
@@ -951,14 +1007,20 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     sessionMemoryRef.current = {};
     setMessages([createWelcomeMessage(language)]);
     if (isAuthenticated) {
+      const activeLang = languageRef.current;
       api
-        .resetSakhiSession()
+        .resetSakhiSession(activeLang)
         .then(res => {
-          if (res.success && res.data?.id) {
+          if (res.success && res.data?.id && languageRef.current === activeLang) {
             persistedSessionIdRef.current = res.data.id;
             setActiveSessionId(res.data.id);
+            draftsByLangRef.current[activeLang] = {
+              messages: [createWelcomeMessage(activeLang)],
+              sessionId: res.data.id,
+              memory: {},
+            };
           }
-          refreshSessions();
+          refreshSessions(activeLang);
         })
         .catch(() => {});
     }
@@ -981,9 +1043,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setConfirmedBooking(null);
       setIsLoading(true);
       try {
-        const res = await api.getSakhiSession(sessionId);
+        const res = await api.getSakhiSession(sessionId, languageRef.current);
         if (res.success && res.data) {
-          hydrateFromSessionPayload(res.data);
+          hydrateFromSessionPayload(res.data, languageRef.current);
           const lastRep = res.data.sessionMemory?.lastReferencedReport;
           if (lastRep?.reportId) {
             setActiveContext({
