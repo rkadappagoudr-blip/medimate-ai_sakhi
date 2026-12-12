@@ -68,13 +68,13 @@ export function extractSpecialtyFromText(text: string): string | undefined {
 }
 
 function isAffirmative(text: string): boolean {
-  return /^(yes|yeah|yep|yup|sure|ok|okay|confirm|book\s+it|go\s+ahead|do\s+it|proceed|please\s+do|yes\s+please|correct|sounds\s+good)[\!\.\s]*$/i.test(
+  return /^(yes|yeah|yep|yup|sure|ok|okay|confirm|book\s+it|go\s+ahead|do\s+it|proceed|please\s+do|yes\s+please|correct|sounds\s+good|houdu|howdu|sari|ಹೌದು|ಸರಿ|ಖಂಡಿತ)[\!\.\s]*$/i.test(
     text.trim()
   );
 }
 
 function isNegative(text: string): boolean {
-  return /^(no|nope|cancel|stop|don'?t|nevermind|never\s+mind|abort|no\s+thanks)[\!\.\s]*$/i.test(
+  return /^(no|nope|cancel|stop|don'?t|nevermind|never\s+mind|abort|no\s+thanks|illa|beda|ಬೇಡ|ಇಲ್ಲ|ರದ್ದು)[\!\.\s]*$/i.test(
     text.trim()
   );
 }
@@ -105,10 +105,12 @@ function defaultTomorrowStr(): string {
 
 export async function runAgenticOrchestrator(params: {
   message: string;
+  language?: 'en' | 'kn';
   taskState?: AgentTaskState;
   toolCtx: ToolExecutionContext;
 }): Promise<AgentOrchestrationOutput | null> {
   const { message, toolCtx } = params;
+  const isKn = params.language === 'kn';
   const trimmed = message.trim();
   const lower = trimmed.toLowerCase();
   const state: AgentTaskState = { workflow: 'idle', ...(params.taskState || {}) };
@@ -123,7 +125,8 @@ export async function runAgenticOrchestrator(params: {
   if (
     /\b(call\s+(an?\s+)?ambulance|call\s+emergency(\s+services)?|dial\s+112|call\s+112|i\s+need\s+emergency\s+help|emergency\s+help)\b/i.test(
       lower
-    )
+    ) ||
+    /(ಆಂಬ್ಯುಲೆನ್ಸ್|ತುರ್ತು\s*ಸಹಾಯ|112\s*ಕರೆ)/.test(trimmed)
   ) {
     recordAuditLog(toolCtx.userId, 'sakhi_emergency_dialer_prompted', 'emergency', '112', {
       query: trimmed.slice(0, 120),
@@ -131,7 +134,7 @@ export async function runAgenticOrchestrator(params: {
     const emergencyAction: ClientActionInstruction = {
       type: 'confirm_call',
       requiresConfirmation: false,
-      label: 'Call Emergency Services (112)',
+      label: isKn ? 'ತುರ್ತು ಸೇವೆಗೆ ಕರೆ ಮಾಡಿ (112)' : 'Call Emergency Services (112)',
       payload: {
         name: 'India Emergency Services (112)',
         phone: '112',
@@ -142,10 +145,13 @@ export async function runAgenticOrchestrator(params: {
     };
     return {
       handled: true,
-      reply:
-        `🚨 **Emergency Assistance (India 112):**\n` +
-        `I have prepared the emergency phone dialer for **112**. Please tap **Call 112 Now** below to open your device dialer and **complete the call yourself** — a web browser cannot silently place phone calls or dispatch an ambulance automatically.\n\n` +
-        `If possible, go to the nearest hospital Emergency Room immediately.`,
+      reply: isKn
+        ? `🚨 **ತುರ್ತು ಸಹಾಯ (ಭಾರತ 112):**\n` +
+          `**112** ಗೆ ಕರೆ ಮಾಡಲು ನಾನು ಡಯಲರ್ ಸಿದ್ಧಪಡಿಸಿದ್ದೇನೆ. ದಯವಿಟ್ಟು ಕೆಳಗಿನ **Call 112 Now** ಬಟನ್ ಒತ್ತಿ ನಿಮ್ಮ ಫೋನ್ ಡಯಲರ್ ತೆರೆಯಿರಿ.\n\n` +
+          `ಸಾಧ್ಯವಾದರೆ ತಕ್ಷಣ ಹತ್ತಿರದ ಆಸ್ಪತ್ರೆಯ ತುರ್ತು ವಿಭಾಗಕ್ಕೆ (Emergency Room) ತೆರಳಿ.`
+        : `🚨 **Emergency Assistance (India 112):**\n` +
+          `I have prepared the emergency phone dialer for **112**. Please tap **Call 112 Now** below to open your device dialer and **complete the call yourself** — a web browser cannot silently place phone calls or dispatch an ambulance automatically.\n\n` +
+          `If possible, go to the nearest hospital Emergency Room immediately.`,
       actions: [emergencyAction],
       toolsUsed: ['emergency_dialer_112'],
       taskPlan: {
@@ -170,7 +176,9 @@ export async function runAgenticOrchestrator(params: {
     if (isNegative(trimmed)) {
       return {
         handled: true,
-        reply: `Okay, I have cancelled the pending ${pending.title.toLowerCase()}. No changes were made.`,
+        reply: isKn
+          ? `ಸರಿ, ಬಾಕಿ ಇದ್ದ "${pending.title}" ಕ್ರಿಯೆಯನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ. ಯಾವುದೇ ಬದಲಾವಣೆಗಳನ್ನು ಮಾಡಲಾಗಿಲ್ಲ.`
+          : `Okay, I have cancelled the pending ${pending.title.toLowerCase()}. No changes were made.`,
         actions: [],
         toolsUsed: [],
         taskPlan: {

@@ -79,8 +79,10 @@ function extractLocationHintFromMessage(text: string): string | undefined {
 
 export function analyzePatientRequirement(
   message: string,
-  prevState?: PatientRequirementState
+  prevState?: PatientRequirementState,
+  language: 'en' | 'kn' = 'en'
 ): RequirementAnalysisOutput {
+  const isKn = language === 'kn';
   const msg = (message || '').trim();
 
   // 1. Emergency Screening ALWAYS runs first across both current message and accumulated symptoms
@@ -95,7 +97,9 @@ export function analyzePatientRequirement(
         emergencyDetected: true,
       },
       nextStep: 'emergency_stop',
-      replyMessage: emergency.message,
+      replyMessage: isKn
+        ? `🚨 **ತುರ್ತು ವೈದ್ಯಕೀಯ ಎಚ್ಚರಿಕೆ**\n\nನೀವು ತಿಳಿಸಿರುವ ಲಕ್ಷಣಗಳು ತಕ್ಷಣದ ವೈದ್ಯಕೀಯ ಚಿಕಿತ್ಸೆಯ ಅಗತ್ಯವನ್ನು ಸೂಚಿಸುತ್ತವೆ. ದಯವಿಟ್ಟು ತಕ್ಷಣ **112** ಗೆ ಕರೆ ಮಾಡಿ ಅಥವಾ ಹತ್ತಿರದ ತುರ್ತು ಆಸ್ಪತ್ರೆಗೆ ತೆರಳಿ.`
+        : emergency.message,
     };
   }
 
@@ -132,9 +136,10 @@ export function analyzePatientRequirement(
       return {
         state,
         nextStep: 'request_location',
-        replyMessage:
-          `Thank you for sharing that detail. Based on what you've described, a **${cls.specialty}** may be an appropriate starting point (${cls.disclaimer})\n\n` +
-          `To find nearby clinics, please **share your current location** or **enter your area, city, or PIN code** below.`,
+        replyMessage: isKn
+          ? `ಈ ವಿವರವನ್ನು ಹಂಚಿಕೊಂಡಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${cls.specialty}** ಸೂಕ್ತ ಪ್ರಾರಂಭಿಕ ತಜ್ಞರಾಗಿರಬಹುದು.\n\nಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ **ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ** ಅಥವಾ **ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ**.`
+          : `Thank you for sharing that detail. Based on what you've described, a **${cls.specialty}** may be an appropriate starting point (${cls.disclaimer})\n\n` +
+            `To find nearby clinics, please **share your current location** or **enter your area, city, or PIN code** below.`,
       };
     }
 
@@ -142,7 +147,9 @@ export function analyzePatientRequirement(
     return {
       state,
       nextStep: 'ready_for_search',
-      replyMessage: `Searching for suitable **${state.identifiedSpecialty || 'General Physician'}** clinics near **${locQuery}**...`,
+      replyMessage: isKn
+        ? `**${locQuery}** ಹತ್ತಿರದ **${state.identifiedSpecialty || 'General Physician'}** ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...`
+        : `Searching for suitable **${state.identifiedSpecialty || 'General Physician'}** clinics near **${locQuery}**...`,
       explicitLocationQuery: locQuery,
     };
   }
@@ -174,8 +181,9 @@ export function analyzePatientRequirement(
     return {
       state,
       nextStep: 'ask_followup',
-      replyMessage:
-        `Of course, I'd be happy to help you find the right doctor and clinic. Before we look up clinics, could you tell me **what health problem or symptoms you're experiencing** right now?`,
+      replyMessage: isKn
+        ? 'ಖಂಡಿತ, ನಿಮಗೆ ಸೂಕ್ತವಾದ ವೈದ್ಯರು ಮತ್ತು ಕ್ಲಿನಿಕ್ ಹುಡುಕಲು ನಾನು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಮೊದಲು **ನಿಮಗೆ ಈಗ ಯಾವ ಆರೋಗ್ಯ ಸಮಸ್ಯೆ ಅಥವಾ ಲಕ್ಷಣಗಳು ಇವೆ** ಎಂಬುದನ್ನು ತಿಳಿಸಿ?'
+        : `Of course, I'd be happy to help you find the right doctor and clinic. Before we look up clinics, could you tell me **what health problem or symptoms you're experiencing** right now?`,
     };
   }
 
@@ -194,10 +202,11 @@ export function analyzePatientRequirement(
     return {
       state,
       nextStep: 'ask_followup',
-      replyMessage:
-        `I understand — thank you for sharing that. To help guide you to the right care:\n` +
-        `1. **How long** have you been experiencing this, and **how severe** does it feel (mild, moderate, or severe)?\n` +
-        `2. Have you noticed any other symptoms or already consulted a doctor for this?`,
+      replyMessage: isKn
+        ? 'ನಿಮ್ಮ ವಿವರಗಳಿಗೆ ಧನ್ಯವಾದಗಳು. ಸರಿಯಾದ ವೈದ್ಯರನ್ನು ಸೂಚಿಸಲು ದಯವಿಟ್ಟು ತಿಳಿಸಿ:\n1. ಈ ಸಮಸ್ಯೆ **ಎಷ್ಟು ದಿನಗಳಿಂದ** ಇದೆ ಮತ್ತು ತೀವ್ರತೆ (ಕಡಿಮೆ / ಮಧ್ಯಮ / ಹೆಚ್ಚು) ಎಷ್ಟಿದೆ?\n2. ಇದರ ಜೊತೆಗೆ ಬೇರೆ ಲಕ್ಷಣಗಳಿವೆಯೇ?'
+        : `I understand — thank you for sharing that. To help guide you to the right care:\n` +
+          `1. **How long** have you been experiencing this, and **how severe** does it feel (mild, moderate, or severe)?\n` +
+          `2. Have you noticed any other symptoms or already consulted a doctor for this?`,
     };
   }
 
@@ -209,8 +218,9 @@ export function analyzePatientRequirement(
     return {
       state,
       nextStep: 'ask_followup',
-      replyMessage:
-        `Thank you for sharing. Could you briefly clarify **which main symptom bothers you most**, how long it has lasted, and how severe it feels? That will help me match the right type of clinic for you.`,
+      replyMessage: isKn
+        ? 'ದಯವಿಟ್ಟು **ಯಾವ ಮುಖ್ಯ ಲಕ್ಷಣ ನಿಮಗೆ ಹೆಚ್ಚು ತೊಂದರೆ ನೀಡುತ್ತಿದೆ**, ಅದು ಎಷ್ಟು ದಿನಗಳಿಂದ ಇದೆ ಎಂಬುದನ್ನು ಸ್ವಲ್ಪ ಸ್ಪಷ್ಟಪಡಿಸಿ.'
+        : `Thank you for sharing. Could you briefly clarify **which main symptom bothers you most**, how long it has lasted, and how severe it feels? That will help me match the right type of clinic for you.`,
     };
   }
 
@@ -221,7 +231,9 @@ export function analyzePatientRequirement(
     return {
       state,
       nextStep: 'ready_for_search',
-      replyMessage: `Based on what you've described, a **${cls.specialty}** may be an appropriate starting point. Searching near **${inlineLoc}**...`,
+      replyMessage: isKn
+        ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${cls.specialty}** ಸೂಕ್ತವಾಗಿರಬಹುದು. **${inlineLoc}** ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...`
+        : `Based on what you've described, a **${cls.specialty}** may be an appropriate starting point. Searching near **${inlineLoc}**...`,
       explicitLocationQuery: inlineLoc,
     };
   }
@@ -231,9 +243,10 @@ export function analyzePatientRequirement(
   return {
     state,
     nextStep: 'request_location',
-    replyMessage:
-      `Based on what you've described, a **${cls.specialty}** may be an appropriate starting point.\n\n` +
-      `*Note: ${cls.disclaimer}*\n\n` +
-      `To find nearby clinics with open status, road travel times, and fees, would you like to **share your current location** or **enter your area, city, or PIN code manually**?`,
+    replyMessage: isKn
+      ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${cls.specialty}** ಸೂಕ್ತ ಪ್ರಾರಂಭಿಕ ತಜ್ಞರಾಗಿರಬಹುದು.\n\nಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ **ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ** ಅಥವಾ **ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ**.`
+      : `Based on what you've described, a **${cls.specialty}** may be an appropriate starting point.\n\n` +
+        `*Note: ${cls.disclaimer}*\n\n` +
+        `To find nearby clinics with open status, road travel times, and fees, would you like to **share your current location** or **enter your area, city, or PIN code manually**?`,
   };
 }

@@ -57,9 +57,13 @@ function invokeApp(
 
     let rawBody: Buffer | null = null;
     if (options.body !== undefined) {
-      const jsonStr = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
-      rawBody = Buffer.from(jsonStr, 'utf8');
-      headers['content-type'] = headers['content-type'] || 'application/json';
+      if (Buffer.isBuffer(options.body)) {
+        rawBody = options.body;
+      } else {
+        const jsonStr = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+        rawBody = Buffer.from(jsonStr, 'utf8');
+        headers['content-type'] = headers['content-type'] || 'application/json';
+      }
       headers['content-length'] = String(rawBody.byteLength);
     }
     req.headers = headers;

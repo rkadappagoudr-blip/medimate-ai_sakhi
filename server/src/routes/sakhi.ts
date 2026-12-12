@@ -36,13 +36,21 @@ const audioUpload = multer({
 
 // High-accuracy audio transcription verification endpoint
 router.post('/transcribe', authenticateOptional, audioUpload.single('audio'), async (req: Request, res: Response): Promise<void> => {
+  const lang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
   try {
     if (!req.file || !req.file.buffer) {
-      res.status(400).json({ success: false, error: 'Audio recording is required' });
+      res.status(400).json({
+        success: false,
+        language: lang,
+        errorCode: 'empty_audio',
+        error:
+          lang === 'kn'
+            ? 'ಧ್ವನಿ ದಾಖಲೆ ಲಭ್ಯವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೈಕ್ರೊಫೋನ್ ಮೂಲಕ ಮತ್ತೊಮ್ಮೆ ಮಾತನಾಡಿ.'
+            : 'Audio recording is required',
+      });
       return;
     }
 
-    const lang = req.body?.language === 'kn' ? 'kn' : 'en';
     const result = await transcribeAudioWithGemini(req.file.buffer, req.file.mimetype, lang);
 
     res.json({
@@ -51,7 +59,15 @@ router.post('/transcribe', authenticateOptional, audioUpload.single('audio'), as
     });
   } catch (error) {
     console.error('[Sakhi Transcribe Error]:', error);
-    res.status(500).json({ success: false, error: 'Audio transcription failed' });
+    res.status(500).json({
+      success: false,
+      language: lang,
+      errorCode: 'provider_unavailable',
+      error:
+        lang === 'kn'
+          ? 'ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ.'
+          : 'Audio transcription failed',
+    });
   }
 });
 
@@ -74,10 +90,15 @@ function canAccessPatientRecord(requestUserId: string, requestRole: string, targ
 
 // Chat with Sakhi AI (Accessible with or without active login session; authenticated unlocks report lookup)
 router.post('/chat', authenticateOptional, async (req: Request, res: Response): Promise<void> => {
+  const reqLang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
   try {
     const { message, language, context } = req.body;
     if (!message || typeof message !== 'string' || !message.trim()) {
-      res.status(400).json({ success: false, error: 'Message is required' });
+      res.status(400).json({
+        success: false,
+        language: reqLang,
+        error: reqLang === 'kn' ? 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ನಮೂದಿಸಿ.' : 'Message is required',
+      });
       return;
     }
 
@@ -150,7 +171,7 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
       reportContext = context.report;
     }
 
-    // Emergency keyword notice
+    // Emergency keyword notice (English + Kannada script + Roman Kannada)
     const urgentKeywords = [
       'chest pain',
       'heart attack',
@@ -160,10 +181,25 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
       'stroke',
       'unconscious',
     ];
-    const hasEmergency = urgentKeywords.some(kw => message.toLowerCase().includes(kw));
+    const hasEmergency =
+      urgentKeywords.some(kw => message.toLowerCase().includes(kw)) ||
+      /ಎದೆ\s*ನೋವು|ಉಸಿರಾಟದ\s*ತೊಂದರೆ|ಉಸಿರಾಡಲು\s*ಕಷ್ಟ|ತೀವ್ರ\s*ರಕ್ತಸ್ರಾವ|ಪ್ರಜ್ಞೆ\s*ತಪ್ಪ/.test(message) ||
+      /\b(ede\s*novu|usirata|prajne\s*tapp)\b/i.test(message);
 
     // Hydrate persisted session context strictly partitioned by active chat language (en vs kn)
-    const chatLanguage: 'en' | 'kn' = language === 'kn' ? 'kn' : 'en';
+    let chatLanguage: 'en' | 'kn' = 'en';
+    if (language === 'kn' || language === 'en') {
+      chatLanguage = language;
+    } else if (req.user?.userId && context?.sessionId) {
+      const existingRow = queryOne(
+        'SELECT language FROM sakhi_sessions WHERE id = ? AND user_id = ?',
+        [context.sessionId, req.user.userId]
+      );
+      if (existingRow?.language === 'kn') {
+        chatLanguage = 'kn';
+      }
+    }
+
     const persistedSession = req.user?.userId
       ? loadOrCreateSakhiSession(req.user.userId, context?.sessionId, chatLanguage, true)
       : null;
@@ -172,7 +208,7 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
       userId: req.user?.userId,
       activeRole: req.user?.activeRole,
       patientName: user?.full_name,
-      language: language || 'en',
+      language: chatLanguage,
       page: context?.page,
       history:
         Array.isArray(context?.history) && context.history.length > 0
@@ -193,11 +229,21 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
       discoveryLocation: context?.discoveryLocation,
     });
 
+    const switchAction = agentResult.actions.find(
+      a => a.type === 'switch_language' && (a.payload?.language === 'kn' || a.payload?.language === 'en')
+    );
+    const effectiveLanguage: 'en' | 'kn' = switchAction
+      ? switchAction.payload.language
+      : chatLanguage;
+
     if (hasEmergency) {
+      const emergencyPrefix =
+        effectiveLanguage === 'kn'
+          ? '⚠️ **ತುರ್ತು ಸೂಚನೆ**: ಎದೆ ನೋವು, ತೀವ್ರ ಉಸಿರಾಟದ ತೊಂದರೆ ಅಥವಾ ಪ್ರಜ್ಞೆ ತಪ್ಪುವಂತಹ ಲಕ್ಷಣಗಳಿದ್ದರೆ ದಯವಿಟ್ಟು ತಕ್ಷಣ **112** ಗೆ ಕರೆ ಮಾಡಿ ಅಥವಾ ಹತ್ತಿರದ ತುರ್ತು ಆಸ್ಪತ್ರೆಗೆ ಭೇಟಿ ನೀಡಿ!\n\n'
+          : '⚠️ **EMERGENCY NOTICE**: If you or someone with you is experiencing severe symptoms like chest pain, severe breathing difficulty, or unconsciousness, please call **112** (Emergency in India) or visit the nearest emergency room immediately!\n\n';
       const updatedReply = agentResult.reply.includes('112')
         ? agentResult.reply
-        : `⚠️ **EMERGENCY NOTICE**: If you or someone with you is experiencing severe symptoms like chest pain, severe breathing difficulty, or unconsciousness, please call **112** (Emergency in India) or visit the nearest emergency room immediately!\n\n` +
-          agentResult.reply;
+        : emergencyPrefix + agentResult.reply;
       const hasEmergencyCallAction = agentResult.actions.some(
         a => a.type === 'confirm_call' && a.payload?.isEmergency
       );
@@ -208,7 +254,10 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
             {
               type: 'confirm_call' as const,
               requiresConfirmation: true,
-              label: 'Call Emergency Services (112)',
+              label:
+                effectiveLanguage === 'kn'
+                  ? 'ತುರ್ತು ಸೇವೆಗೆ ಕರೆ ಮಾಡಿ (112)'
+                  : 'Call Emergency Services (112)',
               payload: {
                 name: 'India Emergency Services (112)',
                 phone: '112',
@@ -233,19 +282,24 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
     }
 
     // Persist turn & updated session state for authenticated users
-    if (req.user?.userId && persistedSession) {
+    let activePersistedSession = persistedSession;
+    if (req.user?.userId && switchAction) {
+      activePersistedSession = loadOrCreateSakhiSession(req.user.userId, undefined, effectiveLanguage, true);
+    }
+
+    if (req.user?.userId && activePersistedSession) {
       const updatedSessionMemory = {
-        ...(persistedSession.sessionMemory || {}),
+        ...(activePersistedSession.sessionMemory || {}),
         ...(context?.sessionMemory || {}),
         ...(agentResult.memoryPatch || {}),
       };
       persistSakhiTurn({
-        sessionId: persistedSession.id,
+        sessionId: activePersistedSession.id,
         userId: req.user.userId,
         userMessage: message.trim(),
         sakhiReply: agentResult.reply,
-        language: chatLanguage,
-        taskState: agentResult.taskState || agentResult.memoryPatch?.taskState || persistedSession.taskState,
+        language: effectiveLanguage,
+        taskState: agentResult.taskState || agentResult.memoryPatch?.taskState || activePersistedSession.taskState,
         sessionMemory: updatedSessionMemory,
         taskPlan: agentResult.taskPlan,
         toolsUsed: agentResult.toolsUsed,
@@ -255,7 +309,8 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
     res.json({
       success: true,
       data: {
-        sessionId: persistedSession?.id,
+        sessionId: activePersistedSession?.id,
+        language: effectiveLanguage,
         reply: agentResult.reply,
         actions: agentResult.actions,
         memoryPatch: agentResult.memoryPatch,
@@ -270,7 +325,14 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
     });
   } catch (error) {
     console.error('[Sakhi Chat Error]:', error);
-    res.status(500).json({ success: false, error: 'Sakhi assistant encountered an error' });
+    res.status(500).json({
+      success: false,
+      language: reqLang,
+      error:
+        reqLang === 'kn'
+          ? 'ಕ್ಷಮಿಸಿ, ಸಖಿ ಸಹಾಯಕಿಯಲ್ಲಿ ತಾಂತ್ರಿಕ ದೋಷ ಉಂಟಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ.'
+          : 'Sakhi assistant encountered an error',
+    });
   }
 });
 
@@ -294,16 +356,19 @@ router.post('/explain-report/:reportId', authenticateToken, async (req: Request,
     const uploadDir = getUploadDir();
     const filePath = linkedDoc?.file_name ? path.resolve(uploadDir, linkedDoc.file_name) : undefined;
 
+    const lang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
     const textToExplain = report.extracted_text || linkedDoc?.extracted_text || '';
     const explanation = await explainReport(textToExplain, report.report_name, {
       filePath,
       mimeType: linkedDoc?.mime_type,
+      language: lang,
     });
 
     res.json({
       success: true,
       data: {
         explanation,
+        language: lang,
         reportName: report.report_name,
         extractedText: textToExplain,
       },
@@ -488,6 +553,7 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
       success: true,
       data: {
         sessionId: persistedSession.id,
+        language: lang,
         userMessage: userDisplayMessage,
         reply: replyText,
         attachment: attachmentMeta,

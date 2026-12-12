@@ -9,13 +9,33 @@ import {
   shouldUseThinkingConfig,
 } from './geminiModelManager.js';
 
+export type TranscriptionErrorCode =
+  | 'empty_audio'
+  | 'unclear_audio'
+  | 'unsupported_audio'
+  | 'provider_unavailable';
+
 export interface TranscriptionVerificationResult {
   transcript: string;
   confidence: number; // 0.0 to 1.0
   unclear: boolean;
+  language: 'en' | 'kn';
+  errorCode?: TranscriptionErrorCode;
   reason?: string;
   provider: 'gemini_audio' | 'unavailable';
 }
+
+const SUPPORTED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/aac',
+  'audio/flac',
+]);
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -29,13 +49,20 @@ export async function transcribeAudioWithGemini(
   mimeType: string,
   language: 'en' | 'kn' = 'en'
 ): Promise<TranscriptionVerificationResult> {
-  const cfg = getGeminiRuntimeConfig();
-  if (!cfg.apiKey) {
+  const activeLang: 'en' | 'kn' = language === 'kn' ? 'kn' : 'en';
+  const normalizedMime = (mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+
+  if (normalizedMime && !normalizedMime.startsWith('audio/') && !SUPPORTED_AUDIO_MIMES.has(normalizedMime)) {
     return {
       transcript: '',
       confidence: 0,
       unclear: true,
-      reason: 'Gemini API key unavailable for audio transcription',
+      language: activeLang,
+      errorCode: 'unsupported_audio',
+      reason:
+        activeLang === 'kn'
+          ? 'ಈ ಆಡಿಯೋ ಫಾರ್ಮ್ಯಾಟ್ ಬೆಂಬಲಿತವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೈಕ್ರೊಫೋನ್ ಮೂಲಕ ಮತ್ತೊಮ್ಮೆ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ.'
+          : 'Unsupported audio format. Please speak again using your microphone or type your message.',
       provider: 'unavailable',
     };
   }
@@ -45,16 +72,36 @@ export async function transcribeAudioWithGemini(
       transcript: '',
       confidence: 0,
       unclear: true,
-      reason: 'Audio recording was empty or too short',
-      provider: 'gemini_audio',
+      language: activeLang,
+      errorCode: 'empty_audio',
+      reason:
+        activeLang === 'kn'
+          ? 'ಧ್ವನಿ ದಾಖಲೆ ಖಾಲಿಯಾಗಿದೆ ಅಥವಾ ತುಂಬಾ ಚಿಕ್ಕದಾಗಿದೆ. ದಯವಿಟ್ಟು ಸ್ಪಷ್ಟವಾಗಿ ಮಾತನಾಡಿ.'
+          : 'Audio recording was empty or too short.',
+      provider: 'unavailable',
     };
   }
 
-  const normalizedMime = (mimeType || 'audio/webm').split(';')[0].trim();
+  const cfg = getGeminiRuntimeConfig();
+  if (!cfg.apiKey) {
+    return {
+      transcript: '',
+      confidence: 0,
+      unclear: true,
+      language: activeLang,
+      errorCode: 'provider_unavailable',
+      reason:
+        activeLang === 'kn'
+          ? 'AI ಧ್ವನಿ ಪರಿಶೀಲನಾ ಸೇವೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ.'
+          : 'Gemini API key unavailable for audio transcription',
+      provider: 'unavailable',
+    };
+  }
+
   const base64Audio = audioBuffer.toString('base64');
 
   const prompt = `You are a strict verbatim medical Speech-to-Text transcriber.
-Primary language hint: ${language === 'kn' ? 'Kannada (or English-Kannada)' : 'English (including Indian English accents)'}.
+Active session language: ${activeLang === 'kn' ? 'Kannada (kn — Kannada script or mixed Kannada-English medical speech; NEVER translate Kannada into English)' : 'English (en — including Indian English accents)'}.
 
 TASK:
 Transcribe the spoken audio WORD-FOR-WORD as accurately as possible.
@@ -147,6 +194,8 @@ Respond ONLY with valid JSON (no markdown fences):
                 transcript,
                 confidence,
                 unclear,
+                language: activeLang,
+                ...(unclear ? { errorCode: (!transcript ? 'empty_audio' : 'unclear_audio') as TranscriptionErrorCode } : {}),
                 reason: result.reason ? String(result.reason) : undefined,
                 provider: 'gemini_audio',
               },
@@ -174,7 +223,12 @@ Respond ONLY with valid JSON (no markdown fences):
     transcript: '',
     confidence: 0,
     unclear: true,
-    reason: 'Speech transcription service temporarily unavailable',
+    language: activeLang,
+    errorCode: 'provider_unavailable',
+    reason:
+      activeLang === 'kn'
+        ? 'ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ.'
+        : 'Speech transcription service temporarily unavailable',
     provider: 'unavailable',
   };
 }

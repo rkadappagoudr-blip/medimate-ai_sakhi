@@ -306,28 +306,29 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
       ? 1.08
       : 1;
 
+  const isKn = language === 'kn';
   const orbPhaseLabel =
     voiceState === 'query_listening'
-      ? 'Listening...'
+      ? isKn ? 'ಕೇಳುತ್ತಿದ್ದೇನೆ...' : 'Listening...'
       : voiceDiagnostics.canonicalState === 'TRANSCRIBING'
-      ? 'Transcribing...'
+      ? isKn ? 'ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇನೆ...' : 'Transcribing...'
       : isDiscoveryLoading || pendingAction || activeTaskPlan?.phase === 'awaiting_confirmation'
       ? pendingAction
-        ? 'Awaiting Confirmation'
-        : 'Executing Task...'
+        ? isKn ? 'ದೃಢೀಕರಣಕ್ಕಾಗಿ ಕಾಯಲಾಗುತ್ತಿದೆ' : 'Awaiting Confirmation'
+        : isKn ? 'ಕಾರ್ಯ ನಿರ್ವಹಿಸಲಾಗುತ್ತಿದೆ...' : 'Executing Task...'
       : activeTaskPlan?.phase === 'planning'
-      ? 'Planning...'
+      ? isKn ? 'ಯೋಜಿಸಲಾಗುತ್ತಿದೆ...' : 'Planning...'
       : voiceState === 'processing' || isLoading
-      ? 'Thinking...'
+      ? isKn ? 'ಆಲೋಚಿಸುತ್ತಿದ್ದೇನೆ...' : 'Thinking...'
       : isSpeaking && !isPaused
-      ? 'Speaking...'
+      ? isKn ? 'ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ...' : 'Speaking...'
       : isPaused
-      ? 'Paused'
+      ? isKn ? 'ವಿರಾಮದಲ್ಲಿದೆ' : 'Paused'
       : wakeWordEnabled && voiceDiagnostics.micInitStatus === 'gesture_required'
-      ? 'Tap to Arm "Hey Sakhi"'
+      ? isKn ? '"ಹೇ ಸಖಿ" ಪ್ರಾರಂಭಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ' : 'Tap to Arm "Hey Sakhi"'
       : wakeWordEnabled
-      ? 'Say "Hey Sakhi"'
-      : 'Tap Orb to Speak';
+      ? isKn ? '"ಹೇ ಸಖಿ" ಎಂದು ಹೇಳಿ' : 'Say "Hey Sakhi"'
+      : isKn ? 'ಮಾತನಾಡಲು ಟ್ಯಾಪ್ ಮಾಡಿ' : 'Tap Orb to Speak';
 
   return (
     <div
@@ -1056,7 +1057,11 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
                     </div>
                   </div>
                   <p className="text-sm italic font-medium">
-                    {interimText ? `"${interimText}"` : 'Listening to your command...'}
+                    {interimText
+                      ? `"${interimText}"`
+                      : isKn
+                      ? 'ನಿಮ್ಮ ಧ್ವನಿಯನ್ನು ಕೇಳುತ್ತಿದ್ದೇನೆ...'
+                      : 'Listening to your command...'}
                   </p>
                   <div className="flex items-center justify-end gap-1.5">
                     <button
@@ -1064,7 +1069,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
                       onClick={cancelListening}
                       className="px-2 py-0.5 rounded bg-white border border-teal-300 text-teal-800 text-[10px] font-semibold"
                     >
-                      Cancel
+                      {isKn ? 'ರದ್ದು' : 'Cancel'}
                     </button>
                     <button
                       type="button"
@@ -1072,7 +1077,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
                       disabled={!interimText.trim()}
                       className="px-2.5 py-0.5 rounded bg-teal-600 text-white disabled:opacity-40 font-bold text-[10px]"
                     >
-                      Send
+                      {isKn ? 'ಕಳುಹಿಸಿ' : 'Send'}
                     </button>
                   </div>
                 </div>
@@ -1084,7 +1089,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
                 <div className="w-2 h-2 rounded-full bg-teal-500 animate-bounce" />
                 <div className="w-2 h-2 rounded-full bg-teal-500 animate-bounce delay-100" />
                 <div className="w-2 h-2 rounded-full bg-teal-500 animate-bounce delay-200" />
-                Sakhi is planning & executing...
+                {isKn ? 'ಸಖಿ ಉತ್ತರವನ್ನು ಸಿದ್ಧಪಡಿಸುತ್ತಿದ್ದಾರೆ...' : 'Sakhi is planning & executing...'}
               </div>
             )}
 
