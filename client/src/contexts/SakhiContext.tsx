@@ -299,21 +299,22 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   } = useAccessibility();
 
   const speakIfAllowed = useCallback(
-    (text: string, onEnd?: () => void): boolean => {
+    (text: string, onEnd?: () => void, langOverride?: 'en' | 'kn'): boolean => {
       const currentMode = localStorage.getItem('medimate_interaction_mode') || 'voice_text';
+      const activeLang = langOverride || languageRef.current;
       if (
         currentMode !== 'text_only' &&
         !isVoiceMuted &&
         typeof window !== 'undefined' &&
         'speechSynthesis' in window
       ) {
-        speak(text, language, onEnd);
+        speak(text, activeLang, onEnd);
         return true;
       }
       onEnd?.();
       return false;
     },
-    [isVoiceMuted, language, speak]
+    [isVoiceMuted, speak]
   );
 
   const appendSakhiMessage = useCallback(
@@ -409,8 +410,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     []
   );
 
-  const setLanguage = useCallback(
-    (lang: 'en' | 'kn') => {
+  const switchLanguageSheet = useCallback(
+    (
+      lang: 'en' | 'kn',
+      opts?: { skipSessionFetch?: boolean; targetSessionId?: string }
+    ) => {
       const prevLang = languageRef.current;
       if (lang === prevLang) return;
 
@@ -442,24 +446,34 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setActiveContext(null);
 
       const cached = draftsByLangRef.current[lang];
-      persistedSessionIdRef.current = cached?.sessionId;
-      setActiveSessionId(cached?.sessionId);
+      const nextSessionId = opts?.targetSessionId || cached?.sessionId;
+      persistedSessionIdRef.current = nextSessionId;
+      setActiveSessionId(nextSessionId);
       sessionMemoryRef.current = cached?.memory || {};
       setMessages(cached?.messages && cached.messages.length > 0 ? cached.messages : [createWelcomeMessage(lang)]);
 
       if (isAuthenticated) {
         refreshSessions(lang);
-        api
-          .getSakhiSession(cached?.sessionId, lang)
-          .then(res => {
-            if (res.success && res.data && languageRef.current === lang) {
-              hydrateFromSessionPayload(res.data, lang);
-            }
-          })
-          .catch(() => {});
+        if (!opts?.skipSessionFetch) {
+          api
+            .getSakhiSession(nextSessionId, lang)
+            .then(res => {
+              if (res.success && res.data && languageRef.current === lang) {
+                hydrateFromSessionPayload(res.data, lang);
+              }
+            })
+            .catch(() => {});
+        }
       }
     },
     [isAuthenticated, stopSpeaking, refreshSessions, hydrateFromSessionPayload]
+  );
+
+  const setLanguage = useCallback(
+    (lang: 'en' | 'kn') => {
+      switchLanguageSheet(lang);
+    },
+    [switchLanguageSheet]
   );
 
   useEffect(() => {
@@ -534,7 +548,10 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const cancelPendingAction = useCallback(() => {
     if (!pendingActionRef.current) return;
     setPendingAction(null);
-    const willSpeak = appendSakhiMessage('Okay, I cancelled that action.', true);
+    const willSpeak = appendSakhiMessage(
+      languageRef.current === 'kn' ? 'ಸರಿ, ಆ ಕ್ರಿಯೆಯನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ.' : 'Okay, I cancelled that action.',
+      true
+    );
     voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
   }, [appendSakhiMessage]);
 
@@ -542,6 +559,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (contact: { name: string; phone: string; relation?: string }) => {
       const current = pendingActionRef.current;
       if (!current || current.type !== 'disambiguate_contact') return;
+      const isKn = languageRef.current === 'kn';
 
       sessionMemoryRef.current.lastReferencedContact = contact;
 
@@ -550,11 +568,13 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setPendingAction({
           id: Date.now().toString(),
           type: 'confirm_call',
-          label: `Call ${contact.name} (${contact.phone})`,
+          label: isKn ? `${contact.name} (${contact.phone}) ಗೆ ಕರೆ ಮಾಡಿ` : `Call ${contact.name} (${contact.phone})`,
           payload: contact,
         });
         willSpeak = appendSakhiMessage(
-          `Would you like me to open the phone dialer for ${contact.name} (${contact.phone})?`,
+          isKn
+            ? `${contact.name} (${contact.phone}) ಅವರಿಗೆ ಫೋನ್ ಡಯಲರ್ ತೆರೆಯಲೇ?`
+            : `Would you like me to open the phone dialer for ${contact.name} (${contact.phone})?`,
           true
         );
       } else {
@@ -562,7 +582,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setPendingAction({
           id: Date.now().toString(),
           type: ch === 'whatsapp' ? 'confirm_message' : 'confirm_sms',
-          label: `Message ${contact.name}`,
+          label: isKn ? `${contact.name} ಗೆ ಸಂದೇಶ ಕಳುಹಿಸಿ` : `Message ${contact.name}`,
           payload: {
             ...contact,
             messageBody: current.payload.messageBody || '',
@@ -570,7 +590,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           },
         });
         willSpeak = appendSakhiMessage(
-          `Ready to send "${current.payload.messageBody || ''}" to ${contact.name}. Shall I open ${ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}?`,
+          isKn
+            ? `${contact.name} ಅವರಿಗೆ "${current.payload.messageBody || ''}" ಕಳುಹಿಸಲು ${ch === 'whatsapp' ? 'WhatsApp' : 'SMS'} ತೆರೆಯಲೇ?`
+            : `Ready to send "${current.payload.messageBody || ''}" to ${contact.name}. Shall I open ${ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}?`,
           true
         );
       }
@@ -667,8 +689,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         }
 
+        const requestLang = languageRef.current;
         const requestSeq = ++activeChatSeqRef.current;
-        const res = await api.chatSakhi(trimmed, contextPayload, language);
+        const res = await api.chatSakhi(trimmed, contextPayload, requestLang);
         if (requestSeq !== activeChatSeqRef.current) {
           return; // Cancelled/superseded by user voice interruption
         }
@@ -691,7 +714,10 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         for (const act of returnedActions) {
           if (act.type === 'switch_language' && (act.payload?.language === 'kn' || act.payload?.language === 'en')) {
             spokenLangOverride = act.payload.language;
-            setLanguage(act.payload.language);
+            switchLanguageSheet(act.payload.language, {
+              skipSessionFetch: true,
+              targetSessionId: res.data?.sessionId,
+            });
           } else if (act.type === 'navigate_app' && act.payload?.path) {
             navigate(act.payload.path);
           } else if (act.type === 'set_report_context' && act.payload?.reportId) {
@@ -740,9 +766,12 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         }
 
+        const activeResponseLang = spokenLangOverride || (res.data?.language === 'kn' ? 'kn' : requestLang);
         const replyText =
           (res.data?.reply ||
-            "I'm right here with you. How can I assist with your health or daily tasks today?") + extraStatusNote;
+            (activeResponseLang === 'kn'
+              ? 'ನಾನು ನಿಮ್ಮೊಂದಿಗಿದ್ದೇನೆ. ಇಂದು ನಿಮ್ಮ ಆರೋಗ್ಯದ ಬಗ್ಗೆ ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?'
+              : "I'm right here with you. How can I assist with your health or daily tasks today?")) + extraStatusNote;
 
         const sakhiMsg: SakhiMessage = {
           id: (Date.now() + 1).toString() + '-s',
@@ -752,22 +781,24 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
 
         setMessages(prev => [...prev, sakhiMsg]);
-        refreshSessions();
-        const willSpeak = speakIfAllowed(replyText);
+        refreshSessions(activeResponseLang);
+        const willSpeak = speakIfAllowed(replyText, undefined, activeResponseLang);
         voiceActionsRef.current.notifyProcessingComplete?.(willSpeak);
-        if (spokenLangOverride) {
-          // Language state updated above
-        }
       } catch (err: any) {
         console.warn('Sakhi chat error:', err);
         voiceActionsRef.current.notifyProcessingComplete?.(false);
+        const errLang = languageRef.current;
         setMessages(prev => [
           ...prev,
           {
             id: (Date.now() + 1).toString() + '-err',
             sender: 'sakhi',
             text:
-              err?.message && err.message !== 'Network or request error'
+              errLang === 'kn'
+                ? err?.message && err.message !== 'Network or request error'
+                  ? `ಕ್ಷಮಿಸಿ, ತಾಂತ್ರಿಕ ದೋಷ ಉಂಟಾಗಿದೆ: ${err.message}. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ.`
+                  : 'ಸಖಿ ಸಹಾಯಕಿಯೊಂದಿಗೆ ಸಂಪರ್ಕಿಸಲು ಸದ್ಯಕ್ಕೆ ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ. ದಯವಿಟ್ಟು ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ.'
+                : err?.message && err.message !== 'Network or request error'
                 ? `Sorry, I ran into an issue: ${err.message}. Please try again.`
                 : 'I am having trouble connecting to the assistant right now. Please check your internet connection and try again.',
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -784,7 +815,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       language,
       navigate,
       refreshAssistantData,
+      refreshSessions,
       speakIfAllowed,
+      switchLanguageSheet,
       confirmPendingAction,
       cancelPendingAction,
       selectDisambiguatedContact,
@@ -844,14 +877,22 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           stopSpeaking();
           voiceActionsRef.current.cancelListening?.();
           voiceActionsRef.current.updateInteractionMode?.('text_only');
-          appendSakhiMessage('Switched to text mode. You can type your questions below.', false);
+          appendSakhiMessage(
+            languageRef.current === 'kn'
+              ? 'ಪಠ್ಯ ಮೋಡ್‌ಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ. ನೀವು ಕೆಳಗೆ ನಿಮ್ಮ ಪ್ರಶ್ನೆಗಳನ್ನು ಟೈಪ್ ಮಾಡಬಹುದು.'
+              : 'Switched to text mode. You can type your questions below.',
+            false
+          );
           break;
         }
         case 'voice_mode': {
           voiceActionsRef.current.updateInteractionMode?.('voice_text');
-          const msg = 'Voice mode active. How can I help you?';
+          const msg =
+            languageRef.current === 'kn'
+              ? 'ಧ್ವನಿ ಮೋಡ್ ಸಕ್ರಿಯವಾಗಿದೆ. ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?'
+              : 'Voice mode active. How can I help you?';
           appendSakhiMessage(msg, false);
-          speak(msg, language, () => {
+          speak(msg, languageRef.current, () => {
             voiceActionsRef.current.startQueryListening?.();
           });
           break;
@@ -875,7 +916,9 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           stopSpeaking();
           setSpeechRate(0.85);
           const lastMsg = [...messagesRef.current].reverse().find(m => m.sender === 'sakhi');
-          if (lastMsg) speak(`I will speak more slowly now. ${lastMsg.text}`, language);
+          const slowPrefix =
+            languageRef.current === 'kn' ? 'ನಾನು ಈಗ ನಿಧಾನವಾಗಿ ಮಾತನಾಡುತ್ತೇನೆ.' : 'I will speak more slowly now.';
+          if (lastMsg) speak(`${slowPrefix} ${lastMsg.text}`, languageRef.current);
           break;
         }
         case 'mute': {
@@ -1158,7 +1201,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           {
             id: (Date.now() + 1).toString() + '-err-file',
             sender: 'sakhi',
-            text: err?.message || 'Failed to upload and analyze the selected file.',
+            text:
+              err?.message ||
+              (language === 'kn'
+                ? 'ಆಯ್ಕೆಮಾಡಿದ ಫೈಲ್ ಅನ್ನು ಅಪ್‌ಲೋಡ್ ಮತ್ತು ವಿಶ್ಲೇಷಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'
+                : 'Failed to upload and analyze the selected file.'),
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             isError: true,
           },
@@ -1183,8 +1230,13 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const submitDiscoveryGeolocation = useCallback(
     async (travelMode: TravelMode = 'driving') => {
+      const isKn = languageRef.current === 'kn';
       if (!navigator.geolocation) {
-        setDiscoveryError('Browser geolocation is unavailable on this device. Please enter your area, city, or PIN code manually.');
+        setDiscoveryError(
+          isKn
+            ? 'ಈ ಸಾಧನದಲ್ಲಿ ಬ್ರೌಸರ್ ಜಿಯೋಲೊಕೇಶನ್ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ಅನ್ನು ಕೈಯಾರೆ ನಮೂದಿಸಿ.'
+            : 'Browser geolocation is unavailable on this device. Please enter your area, city, or PIN code manually.'
+        );
         return;
       }
       setDiscoveryError(null);
@@ -1231,7 +1283,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setIsDiscoveryLoading(false);
           const msg =
             err.code === err.PERMISSION_DENIED
-              ? 'Location permission was denied. No problem — please enter your area, city, or PIN code manually below.'
+              ? isKn
+                ? 'ಸ್ಥಳ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಕೆಳಗೆ ನಿಮ್ಮ ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.'
+                : 'Location permission was denied. No problem — please enter your area, city, or PIN code manually below.'
+              : isKn
+              ? 'ನಿಮ್ಮ GPS ಸ್ಥಳವನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಕೆಳಗೆ ನಿಮ್ಮ ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.'
               : 'Could not determine your GPS location. Please enter your area, city, or PIN code manually below.';
           setDiscoveryError(msg);
         },
@@ -1244,8 +1300,13 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const submitDiscoveryManualLocation = useCallback(
     async (manualQuery: string, travelMode: TravelMode = 'driving') => {
       const clean = manualQuery.trim();
+      const isKn = languageRef.current === 'kn';
       if (clean.length < 2) {
-        setDiscoveryError('Please enter a valid area, city, or 6-digit PIN code.');
+        setDiscoveryError(
+          isKn
+            ? 'ದಯವಿಟ್ಟು ಮಾನ್ಯವಾದ ಪ್ರದೇಶ, ನಗರ ಅಥವಾ 6-ಅಂಕಿಯ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.'
+            : 'Please enter a valid area, city, or 6-digit PIN code.'
+        );
         return;
       }
       setDiscoveryError(null);

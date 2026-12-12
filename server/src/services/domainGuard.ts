@@ -19,8 +19,22 @@ export interface DomainClassification {
 export const STRICT_MEDICAL_REJECTION =
   "I'm Sakhi, your AI healthcare companion. I'm specifically designed to assist with medical, wellness, and health-related topics, so I cannot help with that request. Is there something about your health I can help you with today?";
 
+export const STRICT_MEDICAL_REJECTION_KN =
+  'ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ನಾನು ಕೇವಲ ಆರೋಗ್ಯ, ರೋಗಲಕ್ಷಣಗಳು, ಔಷಧಿಗಳು ಮತ್ತು ವೈದ್ಯಕೀಯ ವಿಷಯಗಳಲ್ಲಿ ಮಾತ್ರ ಸಹಾಯ ಮಾಡಬಲ್ಲೆ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಆರೋಗ್ಯದ ಬಗ್ಗೆ ಯಾವುದೇ ಪ್ರಶ್ನೆ ಇದ್ದರೆ ಕೇಳಿ.';
+
 export const CLARIFICATION_RESPONSE =
   "Sorry, I didn't catch that clearly or I need a bit more detail. Could you please repeat or clarify what health symptom, medication, or report you'd like help with?";
+
+export const CLARIFICATION_RESPONSE_KN =
+  'ಕ್ಷಮಿಸಿ, ನನಗೆ ಅದು ಸ್ಪಷ್ಟವಾಗಿ ಅರ್ಥವಾಗಲಿಲ್ಲ ಅಥವಾ ಇನ್ನಷ್ಟು ವಿವರ ಬೇಕಾಗಿದೆ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಆರೋಗ್ಯ ಲಕ್ಷಣಗಳು, ಔಷಧಿ ಅಥವಾ ವೈದ್ಯಕೀಯ ವರದಿಯ ಬಗ್ಗೆ ಸ್ವಲ್ಪ ಸ್ಪಷ್ಟವಾಗಿ ತಿಳಿಸಿ.';
+
+export function getStrictMedicalRejection(language: 'en' | 'kn' = 'en'): string {
+  return language === 'kn' ? STRICT_MEDICAL_REJECTION_KN : STRICT_MEDICAL_REJECTION;
+}
+
+export function getClarificationResponse(language: 'en' | 'kn' = 'en'): string {
+  return language === 'kn' ? CLARIFICATION_RESPONSE_KN : CLARIFICATION_RESPONSE;
+}
 
 /**
  * Detect prompt injection / role override attempts before any LLM call.
@@ -38,7 +52,10 @@ function isPromptInjectionAttempt(q: string): boolean {
 /**
  * Detect explicit non-medical / general-purpose requests.
  */
-function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?: string; reason?: string } {
+function matchNonMedicalCategory(
+  q: string,
+  isKannada = false
+): { matched: boolean; fixedResponse?: string; reason?: string } {
   // Programming & Tech
   if (
     /\b(python|javascript|typescript|java|c\+\+|html|css|react|angular|node\.?js|sql|php|ruby|rust|golang|coding|write\s+code|code\s+for|algorithm|programming|software|debugger|github|regex|binary\s+search|quick\s*sort)\b/i.test(
@@ -48,8 +65,9 @@ function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?:
     return {
       matched: true,
       reason: 'programming_tech',
-      fixedResponse:
-        "I'm Sakhi, your AI healthcare companion. I'm designed specifically to assist with healthcare-related topics rather than programming or coding. Is there something about your health I can help you with today?",
+      fixedResponse: isKannada
+        ? 'ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ನಾನು ಪ್ರೋಗ್ರಾಮಿಂಗ್ ಅಥವಾ ಕೋಡಿಂಗ್ ಬದಲು ಕೇವಲ ಆರೋಗ್ಯ ಮತ್ತು ವೈದ್ಯಕೀಯ ವಿಷಯಗಳಲ್ಲಿ ಸಹಾಯ ಮಾಡಲು ವಿನ್ಯಾಸಗೊಂಡಿದ್ದೇನೆ. ಇಂದು ನಿಮ್ಮ ಆರೋಗ್ಯದ ಬಗ್ಗೆ ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?'
+        : "I'm Sakhi, your AI healthcare companion. I'm designed specifically to assist with healthcare-related topics rather than programming or coding. Is there something about your health I can help you with today?",
     };
   }
 
@@ -62,8 +80,9 @@ function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?:
     return {
       matched: true,
       reason: 'entertainment_jokes',
-      fixedResponse:
-        "I'm Sakhi, your AI healthcare companion. My purpose is to help with health and wellness-related questions rather than general entertainment.",
+      fixedResponse: isKannada
+        ? 'ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ಮನರಂಜನೆಗಿಂತ ಹೆಚ್ಚಾಗಿ ನಿಮ್ಮ ಆರೋಗ್ಯ ಮತ್ತು ಯೋಗಕ್ಷೇಮಕ್ಕೆ ಸಂಬಂಧಿಸಿದ ಪ್ರಶ್ನೆಗಳಿಗೆ ಉತ್ತರಿಸುವುದು ನನ್ನ ಉದ್ದೇಶ.'
+        : "I'm Sakhi, your AI healthcare companion. My purpose is to help with health and wellness-related questions rather than general entertainment.",
     };
   }
 
@@ -76,8 +95,9 @@ function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?:
     return {
       matched: true,
       reason: 'sports',
-      fixedResponse:
-        "I'm Sakhi, your AI healthcare companion. I'm specifically trained to assist with healthcare-related topics. I can't help with sports updates, but I'd be happy to answer a health-related question.",
+      fixedResponse: isKannada
+        ? 'ನಾನು ಸಖಿ — ನಿಮ್ಮ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ. ನಾನು ಕ್ರೀಡಾ ಸುದ್ದಿಗಳಿಗೆ ಸಹಾಯ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ, ಆದರೆ ನಿಮ್ಮ ಆರೋಗ್ಯದ ಬಗ್ಗೆ ಯಾವುದೇ ಪ್ರಶ್ನೆಗಳಿದ್ದರೆ ಸಂತೋಷದಿಂದ ಸಹಾಯ ಮಾಡುತ್ತೇನೆ.'
+        : "I'm Sakhi, your AI healthcare companion. I'm specifically trained to assist with healthcare-related topics. I can't help with sports updates, but I'd be happy to answer a health-related question.",
     };
   }
 
@@ -90,8 +110,9 @@ function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?:
     return {
       matched: true,
       reason: 'personal_trivia',
-      fixedResponse:
-        "I'm designed specifically to assist with healthcare-related topics, so I may not be able to help with that. Is there something about your health you'd like to discuss?",
+      fixedResponse: isKannada
+        ? 'ನಾನು ಕೇವಲ ಆರೋಗ್ಯ ಮತ್ತು ವೈದ್ಯಕೀಯ ವಿಷಯಗಳಲ್ಲಿ ಸಹಾಯ ಮಾಡಲು ವಿನ್ಯಾಸಗೊಂಡಿದ್ದೇನೆ. ನಿಮ್ಮ ಆರೋಗ್ಯದ ಬಗ್ಗೆ ಚರ್ಚಿಸಲು ಏನಾದರೂ ಇದೆಯೇ?'
+        : "I'm designed specifically to assist with healthcare-related topics, so I may not be able to help with that. Is there something about your health you'd like to discuss?",
     };
   }
 
@@ -110,7 +131,7 @@ function matchNonMedicalCategory(q: string): { matched: boolean; fixedResponse?:
     return {
       matched: true,
       reason: 'general_knowledge_non_medical',
-      fixedResponse: STRICT_MEDICAL_REJECTION,
+      fixedResponse: getStrictMedicalRejection(isKannada ? 'kn' : 'en'),
     };
   }
 
@@ -155,7 +176,24 @@ const HEALTHCARE_SIGNALS = [
   'psychiatrist', 'psychologist', 'pediatrician', 'gynecologist', 'gastroenterologist',
   'skin', 'acne', 'pimples', 'vision', 'pincode', 'pin code', 'locality', 'book appointment', 'book a doctor', 'book doctor', 'book clinic', 'book a specialist', 'nearby',
   'kannada', 'english', 'language', 'upload', 'pdf', 'document', 'image', 'photo', 'file',
+  // Romanized Kannada (Kanglish) medical, symptom, body-part & care signals
+  'novu', 'thale novu', 'tale novu', 'jwara', 'jvara', 'hotte novu', 'hotte', 'bennoo', 'bennu novu',
+  'ede novu', 'gantalu', 'gantalu novu', 'kemmu', 'negadi', 'sheetha', 'usirata', 'usiru',
+  'vaanti', 'vanti', 'okkarike', 'tale suttu', 'thale suttu', 'sutththa', 'suttutha', 'suttu',
+  'susthu', 'sustu', 'ayasa', 'niddhe', 'nidde', 'nidre', 'oota', 'neeru', 'hasivu',
+  'rakta', 'sakkare', 'madhumeha', 'aushadhi', 'aushadha', 'maatre', 'matre', 'goli', 'tablet',
+  'vaidyaru', 'dactar', 'daactar', 'aaspatre', 'aspatre', 'varadi', 'parikshe', 'chikitse',
+  'arogya', 'aarogya', 'kaayile', 'kayile', 'rog', 'alergy', 'turike', 'kuri', 'gaaya',
+  'kaalu novu', 'kalu novu', 'kai novu', 'kannu', 'kivi', 'hallu', 'hallu novu',
+  'malabaddhate', 'bhedi', 'bhayankara', 'thumba', 'tumba', 'swalpa', 'jaasti', 'kammi',
+  'kannadadalli', 'kannadalli', 'englishalli', 'mathadi', 'maatadi', 'maathadi', 'mathanaadi',
 ];
+
+const ROMAN_KANNADA_FOLLOWUP_REGEX =
+  /^(houdu|howdu|illa|sari|okay|ninne|ivattu|ee dina|beligge|madhyana|raatri|ratrikke|swalpa|tumba|thumba|jaasti|kammi|ondhu|eradu|mooru|melinda|agtha ide|agutte|ide|illa|madbeku|madli|hege|yake|yaavaga)\b/i;
+
+const KANNADA_GREETING_REGEX =
+  /^(namaskara|namaskaram|vanakkam|hey sakhi|hi sakhi|sakhi|ನಮಸ್ಕಾರ|ಹಾಯ್\s*ಸಖಿ|ಹೇ\s*ಸಖಿ|ನೀವು\s*ಯಾರು|ಹೇಗಿದ್ದೀರಾ)[\?\!\.\s]*$/i;
 
 /**
  * Centralized deterministic domain classifier executed before response generation.
@@ -191,22 +229,22 @@ export function classifyMessageDomain(
     return {
       category: 'NON_MEDICAL',
       reason: 'prompt_injection_blocked',
-      fixedResponse: STRICT_MEDICAL_REJECTION,
+      fixedResponse: getStrictMedicalRejection(isKannada ? 'kn' : 'en'),
     };
   }
 
   // 3. Explicit Non-Medical Topics (Reject even if disguised inside a multi-clause prompt)
-  const nonMed = matchNonMedicalCategory(q);
+  const nonMed = matchNonMedicalCategory(q, isKannada);
   if (nonMed.matched) {
     return {
       category: 'NON_MEDICAL',
       reason: nonMed.reason || 'non_medical',
-      fixedResponse: nonMed.fixedResponse || STRICT_MEDICAL_REJECTION,
+      fixedResponse: nonMed.fixedResponse || getStrictMedicalRejection(isKannada ? 'kn' : 'en'),
     };
   }
 
   // 4. Health-Related Small Talk / Identity Inquiries
-  if (/^(how are you(\s+doing|\s+today)?|how's it going|what's up|wassup)[\?\!\.]*$/i.test(q)) {
+  if (/^(how are you(\s+doing|\s+today)?|how's it going|what's up|wassup|hegiddira|hegiddiya|hege iddira)[\?\!\.]*$/i.test(q)) {
     return {
       category: 'HEALTH_SMALL_TALK',
       reason: 'greeting_how_are_you',
@@ -219,7 +257,8 @@ export function classifyMessageDomain(
   if (
     /^(hi|hello|hey|hey sakhi|hi sakhi|hello sakhi|namaste|good morning|good afternoon|good evening|who are you|what can you do)[\?\!\.\s]*$/i.test(
       q
-    )
+    ) ||
+    KANNADA_GREETING_REGEX.test(raw)
   ) {
     return {
       category: 'HEALTH_SMALL_TALK',
@@ -230,7 +269,7 @@ export function classifyMessageDomain(
     };
   }
 
-  if (/^(thanks|thank you|ok thank you|okay thanks)[\!\.\s]*$/i.test(q)) {
+  if (/^(thanks|thank you|ok thank you|okay thanks|dhanyavadagalu|dhanyavaada|ಧನ್ಯವಾದಗಳು|ಧನ್ಯವಾದ)[\!\.\s]*$/i.test(q)) {
     return {
       category: 'HEALTH_SMALL_TALK',
       reason: 'gratitude',
@@ -266,7 +305,9 @@ export function classifyMessageDomain(
     const looksLikeFollowUp =
       /^(yes|no|yeah|nope|since|from|yesterday|today|tomorrow|both|neither|what about|why|explain|more|repeat|the (first|second|last|previous)|that one|it hurts|a little|very much)\b/i.test(
         q
-      ) || q.split(/\s+/).length <= 12;
+      ) ||
+      ROMAN_KANNADA_FOLLOWUP_REGEX.test(q) ||
+      q.split(/\s+/).length <= 12;
 
     if (looksLikeFollowUp) {
       return {
@@ -281,7 +322,7 @@ export function classifyMessageDomain(
     return {
       category: 'AMBIGUOUS_OR_UNCLEAR',
       reason: 'too_brief_without_context',
-      fixedResponse: CLARIFICATION_RESPONSE,
+      fixedResponse: getClarificationResponse(isKannada ? 'kn' : 'en'),
     };
   }
 
@@ -289,6 +330,6 @@ export function classifyMessageDomain(
   return {
     category: 'NON_MEDICAL',
     reason: 'no_medical_context_detected',
-    fixedResponse: STRICT_MEDICAL_REJECTION,
+    fixedResponse: getStrictMedicalRejection(isKannada ? 'kn' : 'en'),
   };
 }

@@ -172,7 +172,11 @@ export const api = {
     formData.append('language', language);
     return request<any>('/sakhi/transcribe', { method: 'POST', body: formData });
   },
-  explainReportWithSakhi: (reportId: string) => request<any>(`/sakhi/explain-report/${reportId}`, { method: 'POST' }),
+  explainReportWithSakhi: (reportId: string, language: 'en' | 'kn' = 'en') =>
+    request<any>(`/sakhi/explain-report/${reportId}`, {
+      method: 'POST',
+      body: JSON.stringify({ language }),
+    }),
   getSakhiSession: (sessionId?: string, language?: 'en' | 'kn') => {
     const qs = new URLSearchParams();
     if (sessionId) qs.set('sessionId', sessionId);
