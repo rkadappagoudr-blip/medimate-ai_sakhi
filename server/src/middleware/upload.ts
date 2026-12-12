@@ -22,6 +22,7 @@ const ALLOWED_MIME_TYPES = [
   'application/pdf',
   'image/jpeg',
   'image/jpg',
+  'image/pjpeg',
   'image/png',
   'image/gif',
   'image/webp',
@@ -37,6 +38,7 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/pdf': '.pdf',
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',
+  'image/pjpeg': '.jpg',
   'image/png': '.png',
   'image/gif': '.gif',
   'image/webp': '.webp',
@@ -46,6 +48,33 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
   'text/plain': '.txt',
 };
+
+const EXT_TO_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.tiff': 'image/tiff',
+  '.tif': 'image/tiff',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.txt': 'text/plain',
+};
+
+export function normalizeUploadedMimeType(mimetype: string, originalname: string): string {
+  const baseMime = (mimetype || '').split(';')[0].trim().toLowerCase();
+  if (baseMime === 'image/pjpeg' || baseMime === 'image/jpg') return 'image/jpeg';
+  if (ALLOWED_MIME_TYPES.includes(baseMime)) return baseMime;
+
+  const ext = path.extname(originalname || '').toLowerCase();
+  if ((baseMime === '' || baseMime === 'application/octet-stream') && EXT_TO_MIME[ext]) {
+    return EXT_TO_MIME[ext];
+  }
+  return baseMime;
+}
 
 // Ensure upload directory exists
 if (!fs.existsSync(UPLOAD_DIR)) {
@@ -58,7 +87,9 @@ const storage = multer.diskStorage({
     cb(null, UPLOAD_DIR);
   },
   filename: (_req: Request, file: Express.Multer.File, cb: (error: Error | null, filename: string) => void) => {
-    const ext = MIME_TO_EXT[file.mimetype] || path.extname(file.originalname) || '';
+    const normalizedMime = normalizeUploadedMimeType(file.mimetype, file.originalname);
+    file.mimetype = normalizedMime || file.mimetype;
+    const ext = MIME_TO_EXT[normalizedMime] || path.extname(file.originalname).toLowerCase() || '';
     const uniqueName = `${uuidv4()}${ext}`;
     cb(null, uniqueName);
   },
@@ -66,7 +97,9 @@ const storage = multer.diskStorage({
 
 // File filter
 const fileFilter = (_req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-  if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+  const normalizedMime = normalizeUploadedMimeType(file.mimetype, file.originalname);
+  if (ALLOWED_MIME_TYPES.includes(normalizedMime)) {
+    file.mimetype = normalizedMime;
     cb(null, true);
   } else {
     cb(new Error(`File type not allowed: ${file.mimetype}. Allowed types: PDF, DOC, DOCX, TXT, JPEG, PNG, GIF, WEBP, BMP, TIFF`));

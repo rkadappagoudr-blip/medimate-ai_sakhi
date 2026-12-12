@@ -48,8 +48,9 @@ export const MedicationsPage: React.FC = () => {
     loadData();
   };
 
-  const handleDeleteDose = (medicationId: string, time: string) => {
-    setTodaySchedule(prev => prev.filter(d => !(d.medicationId === medicationId && d.scheduledTime === time)));
+  const handleDeleteDose = async (medicationId: string, time: string) => {
+    await api.recordMedicationEvent(medicationId, { status: 'skipped', scheduledTime: time });
+    loadData();
   };
 
   const handleDeleteMedication = async (id: string, medName: string) => {

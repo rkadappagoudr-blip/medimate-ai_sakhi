@@ -383,13 +383,18 @@ async function searchNominatimHealthcareFallback(params: {
 
   const terms =
     params.specialty && params.specialty !== 'General Physician'
-      ? [params.specialty, 'hospital', 'clinic']
-      : ['hospital', 'clinic', 'medical centre'];
+      ? [params.specialty, 'hospital']
+      : ['hospital', 'clinic'];
 
   const seen = new Set<string>();
   const out: RawClinicCandidate[] = [];
 
-  for (const term of terms) {
+  for (let idx = 0; idx < terms.length; idx++) {
+    const term = terms[idx];
+    if (idx > 0) {
+      // Respect Nominatim public usage policy (max 1 request/second)
+      await new Promise(resolve => setTimeout(resolve, 1100));
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {

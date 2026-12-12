@@ -25,6 +25,7 @@ export const ReportsPage: React.FC = () => {
   const { speak, pauseSpeaking, resumeSpeaking, stopSpeaking, isSpeaking, isPaused } = useAccessibility();
   const { openSakhi } = useSakhi();
   const [activeReadingReportId, setActiveReadingReportId] = useState<string | null>(null);
+  const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
 
   const loadReports = async (silent = false) => {
     if (!silent) setIsLoading(true);
@@ -108,6 +109,45 @@ export const ReportsPage: React.FC = () => {
       },
       initialPrompt: `Please explain my "${report.reportName}" report in simple English, highlight any values outside the reference range, and explain the medical terminology.`,
     });
+  };
+
+  const handleReanalyze = async (report: any) => {
+    setReanalyzingId(report.id);
+    try {
+      const res = await api.summarizeReport(report.id);
+      if (res.success && res.data) {
+        setReports(prev =>
+          prev.map(r =>
+            r.id === report.id
+              ? {
+                  ...r,
+                  aiSummary: res.data.aiSummary,
+                  findings: res.data.findings,
+                  extractedText: res.data.extractedText ?? r.extractedText,
+                  processingStatus: 'completed',
+                }
+              : r
+          )
+        );
+        if (selectedReport?.id === report.id) {
+          setSelectedReport((prev: any) =>
+            prev
+              ? {
+                  ...prev,
+                  aiSummary: res.data.aiSummary,
+                  findings: res.data.findings,
+                  extractedText: res.data.extractedText ?? prev.extractedText,
+                  processingStatus: 'completed',
+                }
+              : null
+          );
+        }
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Failed to re-analyze report');
+    } finally {
+      setReanalyzingId(null);
+    }
   };
 
   const handleDeleteReport = async (id: string, name: string) => {
@@ -265,15 +305,27 @@ export const ReportsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="mt-5 pt-3 border-t border-midnight-100 flex items-center justify-between">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleExplainWithSakhi(rep)}
-                  icon={<Sparkles className="w-3.5 h-3.5 text-teal-600" />}
-                >
-                  Ask Sakhi
-                </Button>
+              <div className="mt-5 pt-3 border-t border-midnight-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleExplainWithSakhi(rep)}
+                    icon={<Sparkles className="w-3.5 h-3.5 text-teal-600" />}
+                  >
+                    Ask Sakhi
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    isLoading={reanalyzingId === rep.id}
+                    onClick={() => handleReanalyze(rep)}
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    title="Re-run OCR and AI summary"
+                  >
+                    Re-analyze
+                  </Button>
+                </div>
 
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -313,11 +365,11 @@ export const ReportsPage: React.FC = () => {
             <input
               type="file"
               required
-              accept=".pdf,.jpg,.jpeg,.png"
+              accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tiff"
               onChange={e => setSelectedFile(e.target.files?.[0] || null)}
               className="block w-full text-xs text-midnight-700 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer"
             />
-            <p className="text-[11px] text-midnight-400 mt-1">Upload PDF, scanned document, or photo of lab report</p>
+            <p className="text-[11px] text-midnight-400 mt-1">Supported: PDF, Images (JPG, PNG, WEBP), DOC, DOCX, TXT</p>
           </div>
 
           <Input

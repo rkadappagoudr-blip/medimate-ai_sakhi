@@ -141,6 +141,7 @@ const HEALTHCARE_SIGNALS = [
   'medicine', 'medicines', 'medication', 'medications', 'pill', 'pills', 'tablet', 'tablets', 'capsule', 'syrup', 'inhaler',
   'dose', 'dosage', 'prescription', 'side effect', 'antibiotic', 'paracetamol', 'metformin', 'amlodipine', 'aspirin',
   'report', 'reports', 'lab', 'cbc', 'ecg', 'ekg', 'x-ray', 'xray', 'mri', 'ct scan', 'ultrasound', 'blood test', 'urine test',
+  'checkup', 'check up', 'health check', 'analyze', 'analyse', 'interpret', 'abnormal', 'reference range', 'test result', 'test results',
   'hemoglobin', 'platelet', 'wbc', 'rbc', 'bilirubin', 'creatinine', 'spo2', 'oxygen',
   // Wellness, nutrition, mental well-being & eating/hydration
   'diet', 'nutrition', 'food', 'eat', 'eaten', 'eating', 'meal', 'appetite', 'water', 'hydrate', 'hydration', 'dehydrated',
@@ -255,7 +256,13 @@ export function classifyMessageDomain(
     };
   }
   const hasRecentHistory = Boolean(context?.history && context.history.length > 0);
-  if (context?.hasActiveReport || context?.hasActiveConsultation || hasRecentHistory) {
+  if (context?.hasActiveReport || context?.hasActiveConsultation) {
+    return {
+      category: 'MEDICAL_HEALTHCARE',
+      reason: context?.hasActiveReport ? 'active_report_context' : 'active_consultation_context',
+    };
+  }
+  if (hasRecentHistory) {
     const looksLikeFollowUp =
       /^(yes|no|yeah|nope|since|from|yesterday|today|tomorrow|both|neither|what about|why|explain|more|repeat|the (first|second|last|previous)|that one|it hurts|a little|very much)\b/i.test(
         q

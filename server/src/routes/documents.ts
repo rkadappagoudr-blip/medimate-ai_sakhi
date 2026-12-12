@@ -105,17 +105,10 @@ router.get('/:id', authenticateToken, (req: Request, res: Response): void => {
       return;
     }
 
-    // Check ownership or relationship
-    if (doc.patient_id !== req.user!.userId) {
-      const rel = queryOne(
-        `SELECT * FROM guardian_relationships 
-         WHERE patient_user_id = ? AND guardian_user_id = ? AND status = 'accepted'`,
-        [doc.patient_id, req.user!.userId]
-      );
-      if (!rel) {
-        res.status(403).json({ success: false, error: 'Access denied' });
-        return;
-      }
+    // Check ownership, doctor appointment, or accepted guardian relationship
+    if (!canAccessDocument(req.user!.userId, req.user!.activeRole, doc.patient_id)) {
+      res.status(403).json({ success: false, error: 'Access denied' });
+      return;
     }
 
     res.json({

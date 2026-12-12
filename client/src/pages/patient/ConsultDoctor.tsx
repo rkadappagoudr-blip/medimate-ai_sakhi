@@ -115,7 +115,7 @@ export const ConsultDoctorPage: React.FC = () => {
       } finally {
         setIsSuggestingLocations(false);
       }
-    }, 320);
+    }, 450);
 
     return () => clearTimeout(timer);
   }, [manualQuery, locationMode]);

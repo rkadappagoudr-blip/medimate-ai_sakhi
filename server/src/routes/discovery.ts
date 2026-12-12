@@ -5,6 +5,7 @@ import {
   analyzePatientRequirement,
   findNextAvailableSlots,
   getDoctorAvailableSlotsForDate,
+  getGeocodingHealthStatus,
   getGoogleMapsApiKey,
   reverseGeocodeCoordinates,
   runSmartClinicDiscovery,
@@ -46,11 +47,15 @@ const bookSchema = z.object({
 // Provider & integration status (never exposes API keys)
 router.get('/config', (_req: Request, res: Response): void => {
   const hasGoogle = Boolean(getGoogleMapsApiKey());
+  const geocodeHealth = getGeocodingHealthStatus();
   res.json({
     success: true,
     data: {
+      defaultMapProvider: 'openstreetmap_leaflet',
       placesProvider: hasGoogle ? 'google_places' : 'openstreetmap',
       routingProvider: hasGoogle ? 'google_routes' : 'osrm',
+      geocodingProvider: geocodeHealth.googleGeocodingHealthy ? 'google_geocoding' : 'openstreetmap_nominatim',
+      autocompleteProvider: geocodeHealth.autocompleteProvider,
       supportsTwoWheelerExact: hasGoogle,
       googleMapsConfigured: hasGoogle,
       medimateLiveBookingEnabled: true,

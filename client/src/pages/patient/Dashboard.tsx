@@ -40,30 +40,43 @@ export const PatientDashboard: React.FC = () => {
   const [reports, setReports] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Vitals State
+  // Vitals State (persisted in DB)
   const [vitals, setVitals] = useState({
-    bp: '120/80',
-    pulse: '72',
-    sugar: '96',
-    spo2: '99',
-    temp: '98.6',
-    lastUpdated: 'Today, 08:30 AM',
+    bp: '',
+    pulse: '',
+    sugar: '',
+    spo2: '',
+    temp: '',
+    lastUpdated: 'Not recorded yet',
   });
   const [isVitalsModalOpen, setIsVitalsModalOpen] = useState(false);
+  const [isSavingVitals, setIsSavingVitals] = useState(false);
   const [tempVitals, setTempVitals] = useState({ ...vitals });
 
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [schedRes, apptRes, repRes] = await Promise.allSettled([
+      const [schedRes, apptRes, repRes, vitalsRes] = await Promise.allSettled([
         api.getTodaySchedule(),
         api.getAppointments(),
         api.getReports(),
+        api.getVitals(),
       ]);
 
       if (schedRes.status === 'fulfilled' && schedRes.value.data) setTodaySchedule(schedRes.value.data);
       if (apptRes.status === 'fulfilled' && apptRes.value.data) setAppointments(apptRes.value.data);
       if (repRes.status === 'fulfilled' && repRes.value.data) setReports(repRes.value.data);
+      if (vitalsRes.status === 'fulfilled' && vitalsRes.value.data) {
+        const v = vitalsRes.value.data;
+        setVitals({
+          bp: v.bp || '',
+          pulse: v.pulse || '',
+          sugar: v.sugar || '',
+          spo2: v.spo2 || '',
+          temp: v.temp || '',
+          lastUpdated: v.recordedAt ? new Date(v.recordedAt).toLocaleString() : 'Recorded',
+        });
+      }
     } finally {
       setIsLoading(false);
     }
@@ -78,8 +91,9 @@ export const PatientDashboard: React.FC = () => {
     loadData();
   };
 
-  const handleDeleteDose = (medicationId: string, time: string) => {
-    setTodaySchedule(prev => prev.filter(d => !(d.medicationId === medicationId && d.scheduledTime === time)));
+  const handleDeleteDose = async (medicationId: string, time: string) => {
+    await api.recordMedicationEvent(medicationId, { status: 'skipped', scheduledTime: time });
+    loadData();
   };
 
   return (
@@ -173,7 +187,7 @@ export const PatientDashboard: React.FC = () => {
               <span className="font-bold">Blood Pressure</span>
               <HeartPulse className="w-4 h-4 text-[#1976D2]" />
             </div>
-            <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">{vitals.bp}</div>
+            <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">{vitals.bp || '—'}</div>
             <div className="text-[10px] text-[#2E7D32] font-bold mt-1 flex items-center gap-1">
               <span>●</span> mmHg • Optimal Target
             </div>
@@ -185,7 +199,7 @@ export const PatientDashboard: React.FC = () => {
               <Activity className="w-4 h-4 text-[#26A69A] animate-pulse" />
             </div>
             <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">
-              {vitals.pulse} <span className="text-xs font-semibold text-[#546E7A]">BPM</span>
+              {vitals.pulse || '—'} <span className="text-xs font-semibold text-[#546E7A]">BPM</span>
             </div>
             <div className="text-[10px] text-[#00796B] font-bold mt-1 flex items-center gap-1">
               <span>●</span> Resting Normal
@@ -198,7 +212,7 @@ export const PatientDashboard: React.FC = () => {
               <Droplets className="w-4 h-4 text-[#2E7D32]" />
             </div>
             <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">
-              {vitals.sugar} <span className="text-xs font-semibold text-[#546E7A]">mg/dL</span>
+              {vitals.sugar || '—'} <span className="text-xs font-semibold text-[#546E7A]">mg/dL</span>
             </div>
             <div className="text-[10px] text-[#2E7D32] font-bold mt-1 flex items-center gap-1">
               <span>●</span> Fasting Glycemic Stable
@@ -210,7 +224,7 @@ export const PatientDashboard: React.FC = () => {
               <span className="font-bold">Blood Oxygen</span>
               <Activity className="w-4 h-4 text-[#1976D2]" />
             </div>
-            <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">{vitals.spo2}%</div>
+            <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">{vitals.spo2 ? `${vitals.spo2}%` : '—'}</div>
             <div className="text-[10px] text-[#1565C0] font-bold mt-1 flex items-center gap-1">
               <span>●</span> SpO2 Oxygenation Healthy
             </div>
@@ -221,7 +235,7 @@ export const PatientDashboard: React.FC = () => {
               <span className="font-bold">Temperature</span>
               <Thermometer className="w-4 h-4 text-amber-600" />
             </div>
-            <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">{vitals.temp}°F</div>
+            <div className="text-xl font-black text-[#26364A] mt-1.5 font-mono">{vitals.temp ? `${vitals.temp}°F` : '—'}</div>
             <div className="text-[10px] text-amber-700 font-bold mt-1 flex items-center gap-1">
               <span>●</span> Apyrexial (Normal)
             </div>
@@ -512,13 +526,33 @@ export const PatientDashboard: React.FC = () => {
       {/* Log Clinical Vitals Modal */}
       <Modal isOpen={isVitalsModalOpen} onClose={() => setIsVitalsModalOpen(false)} title="Update Patient Clinical Vitals">
         <form
-          onSubmit={e => {
+          onSubmit={async e => {
             e.preventDefault();
-            setVitals({
-              ...tempVitals,
-              lastUpdated: 'Just now',
-            });
-            setIsVitalsModalOpen(false);
+            setIsSavingVitals(true);
+            try {
+              const res = await api.saveVitals({
+                bp: tempVitals.bp,
+                pulse: tempVitals.pulse,
+                sugar: tempVitals.sugar,
+                spo2: tempVitals.spo2,
+                temp: tempVitals.temp,
+              });
+              if (res.success && res.data) {
+                setVitals({
+                  bp: res.data.bp || '',
+                  pulse: res.data.pulse || '',
+                  sugar: res.data.sugar || '',
+                  spo2: res.data.spo2 || '',
+                  temp: res.data.temp || '',
+                  lastUpdated: res.data.recordedAt ? new Date(res.data.recordedAt).toLocaleString() : 'Just now',
+                });
+                setIsVitalsModalOpen(false);
+              }
+            } catch (err: any) {
+              alert(err?.message || 'Failed to save vitals');
+            } finally {
+              setIsSavingVitals(false);
+            }
           }}
           className="space-y-4"
         >
@@ -563,7 +597,7 @@ export const PatientDashboard: React.FC = () => {
             <Button type="button" variant="ghost" onClick={() => setIsVitalsModalOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" isLoading={isSavingVitals}>
               Save Vitals to Record
             </Button>
           </div>

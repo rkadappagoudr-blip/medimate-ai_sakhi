@@ -131,49 +131,37 @@ router.post('/login', async (req: Request, res: Response): Promise<void> => {
 
     email = email.toLowerCase().trim();
 
-    // Friendly alias resolution for common demo variations
-    const emailAliases: Record<string, string> = {
-      'patient@gmail.com': 'patient@medimate.ai',
-      'doctor@gmail.com': 'dr.sharma@medimate.ai',
-      'doctor@medimate.ai': 'dr.sharma@medimate.ai',
-      'dr.sharma@gmail.com': 'dr.sharma@medimate.ai',
-      'guardian@gmail.com': 'guardian@medimate.ai',
-    };
-    if (emailAliases[email]) {
-      email = emailAliases[email];
-    }
+    const demoShortcutsEnabled =
+      process.env.NODE_ENV !== 'production' && process.env.ENABLE_DEMO_AUTH_SHORTCUTS === 'true';
 
-    let user = queryOne('SELECT * FROM users WHERE email = ?', [email]);
-    if (!user) {
-      // Also try fallback by prefix if someone typed just patient / doctor / guardian
-      if (email.startsWith('patient')) {
-        user = queryOne('SELECT * FROM users WHERE email = ?', ['patient@medimate.ai']);
-      } else if (email.startsWith('doctor') || email.startsWith('dr.')) {
-        user = queryOne('SELECT * FROM users WHERE email = ?', ['dr.sharma@medimate.ai']);
-      } else if (email.startsWith('guardian')) {
-        user = queryOne('SELECT * FROM users WHERE email = ?', ['guardian@medimate.ai']);
+    if (demoShortcutsEnabled) {
+      const emailAliases: Record<string, string> = {
+        'patient@gmail.com': 'patient@medimate.ai',
+        'doctor@gmail.com': 'dr.sharma@medimate.ai',
+        'doctor@medimate.ai': 'dr.sharma@medimate.ai',
+        'dr.sharma@gmail.com': 'dr.sharma@medimate.ai',
+        'guardian@gmail.com': 'guardian@medimate.ai',
+      };
+      if (emailAliases[email]) {
+        email = emailAliases[email];
       }
     }
+
+    const user = queryOne('SELECT * FROM users WHERE email = ?', [email]);
 
     if (!user) {
       res.status(401).json({ success: false, error: 'Invalid email or password' });
       return;
     }
 
-    // Flexible password check for demo convenience (supports Patient@123, Doctor@123, Guardian@123 or case-insensitive)
     let passwordMatch = await bcrypt.compare(password, user.password_hash);
-    if (!passwordMatch) {
+    if (!passwordMatch && demoShortcutsEnabled) {
       const pLower = password.toLowerCase().trim();
       const isDemo = ['patient@medimate.ai', 'dr.sharma@medimate.ai', 'guardian@medimate.ai', 'dr.patil@medimate.ai'].includes(user.email);
       if (isDemo && (
         pLower === 'patient@123' ||
         pLower === 'doctor@123' ||
-        pLower === 'guardian@123' ||
-        pLower === 'patient123' ||
-        pLower === 'doctor123' ||
-        pLower === 'guardian123' ||
-        pLower === '12345678' ||
-        pLower === 'password'
+        pLower === 'guardian@123'
       )) {
         passwordMatch = true;
       }

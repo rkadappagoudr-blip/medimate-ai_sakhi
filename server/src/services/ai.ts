@@ -29,16 +29,20 @@ import {
   runSmartClinicDiscovery,
 } from './discovery/index.js';
 import { runAgenticOrchestrator } from './agent/agentOrchestrator.js';
-
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+import {
+  executeGeminiWithFallback,
+  getGeminiRuntimeConfig,
+  getPreferredModelSync,
+  shouldUseThinkingConfig,
+  type GeminiTaskType,
+} from './geminiModelManager.js';
 
 export function getGeminiApiKey(): string {
-  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  return getGeminiRuntimeConfig().apiKey;
 }
 
-export function getGeminiModel(): string {
-  const model = (process.env.GEMINI_MODEL || process.env.AI_MODEL || '').trim();
-  return model || DEFAULT_GEMINI_MODEL;
+export function getGeminiModel(task: GeminiTaskType = 'chat'): string {
+  return getPreferredModelSync(task);
 }
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -138,75 +142,116 @@ interface GeminiResponse {
 
 /**
  * Low-level Gemini API call returning full parts (supporting text & functionCalls).
- * Uses only the single configured model without falling back to other model versions.
+ * Automatically selects the best compatible model via GeminiModelManager and falls
+ * back across healthy models on 404, quota (429), or transient provider failures.
  */
 async function callGeminiRaw(
   contents: GeminiContent[],
   systemPrompt?: string,
-  options?: { temperature?: number; enableTools?: boolean; maxOutputTokens?: number; timeoutMs?: number }
+  options?: {
+    temperature?: number;
+    enableTools?: boolean;
+    maxOutputTokens?: number;
+    timeoutMs?: number;
+    task?: GeminiTaskType;
+  }
 ): Promise<GeminiPart[] | null> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
+  const cfg = getGeminiRuntimeConfig();
+  if (!cfg.apiKey) {
     return null;
   }
 
-  const model = getGeminiModel();
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), options?.timeoutMs ?? 10000);
+  const task: GeminiTaskType = options?.task || (options?.enableTools ? 'agent_tools' : 'chat');
+  const timeoutMs = options?.timeoutMs ?? cfg.timeoutMs;
+  const maxOutputTokens = Math.min(options?.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens);
 
-  try {
-    const generationConfig: Record<string, any> = {
-      temperature: options?.temperature ?? 0.55,
-      maxOutputTokens: options?.maxOutputTokens ?? 1024,
-      topP: 0.9,
-    };
+  const result = await executeGeminiWithFallback<GeminiPart[]>(task, async model => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-    if (model.startsWith('gemini-2.5')) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
+    try {
+      const generationConfig: Record<string, any> = {
+        temperature: options?.temperature ?? 0.55,
+        maxOutputTokens,
+        topP: 0.9,
+      };
 
-    const payload: Record<string, any> = {
-      contents,
-      generationConfig,
-    };
+      if (shouldUseThinkingConfig(model)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
 
-    if (systemPrompt) {
-      payload.systemInstruction = {
-        parts: [{ text: systemPrompt }],
+      const payload: Record<string, any> = {
+        contents,
+        generationConfig,
+      };
+
+      if (systemPrompt) {
+        payload.systemInstruction = {
+          parts: [{ text: systemPrompt }],
+        };
+      }
+
+      if (options?.enableTools) {
+        payload.tools = [{ functionDeclarations: SAKHI_TOOL_DECLARATIONS }];
+      }
+
+      const url = `${GEMINI_BASE_URL}/${model}:generateContent?key=${cfg.apiKey}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      clearTimeout(timeoutId);
+
+      let data: GeminiResponse = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          return {
+            ok: false,
+            httpStatus: response.status,
+            errorMessage: 'Malformed JSON from Gemini API',
+            retryable: response.status >= 500,
+          };
+        }
+      }
+
+      const parts = data.candidates?.[0]?.content?.parts;
+      if (response.ok && parts && parts.length > 0) {
+        return { ok: true, data: parts, httpStatus: response.status };
+      }
+
+      const errMsg = data.error?.message || `HTTP ${response.status}`;
+      const isCapabilityError =
+        response.status === 400 &&
+        /tool|function|thinking|system_instruction|unsupported|not enabled/i.test(errMsg);
+
+      return {
+        ok: false,
+        httpStatus: response.status,
+        errorMessage: errMsg,
+        unsupportedModel: response.status === 404 || isCapabilityError,
+        retryable: response.status === 429 || response.status >= 500 || isCapabilityError,
+      };
+    } catch (error: any) {
+      clearTimeout(timeoutId);
+      return {
+        ok: false,
+        errorMessage: error?.message || 'timeout/network',
+        retryable: true,
       };
     }
+  });
 
-    if (options?.enableTools) {
-      payload.tools = [{ functionDeclarations: SAKHI_TOOL_DECLARATIONS }];
-    }
-
-    const url = `${GEMINI_BASE_URL}/${model}:generateContent?key=${apiKey}`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-
-    const rawText = await response.text();
-    clearTimeout(timeoutId);
-
-    if (rawText) {
-      const data: GeminiResponse = JSON.parse(rawText);
-      const parts = data.candidates?.[0]?.content?.parts;
-      if (parts && parts.length > 0) {
-        return parts;
-      }
-      if (data.error?.message) {
-        console.warn(`[AI] Gemini Cloud (${model}) note: ${data.error.message.substring(0, 140)}`);
-      }
-    }
-  } catch (error: any) {
-    clearTimeout(timeoutId);
-    console.warn(`[AI] Gemini Cloud request for ${model} failed: ${error?.message || 'timeout/network'}`);
+  if (!result.ok && result.attempts.length > 0) {
+    console.warn(`[AI] All Gemini model attempts failed for ${task}:`, JSON.stringify(result.attempts));
   }
 
-  return null;
+  return result.ok && result.data ? result.data : null;
 }
 
 /**
@@ -215,9 +260,11 @@ async function callGeminiRaw(
 async function callGeminiContents(
   contents: GeminiContent[],
   systemPrompt?: string,
-  temperature = 0.6
+  temperature = 0.6,
+  task: GeminiTaskType = 'chat',
+  maxOutputTokens?: number
 ): Promise<string | null> {
-  const parts = await callGeminiRaw(contents, systemPrompt, { temperature, enableTools: false });
+  const parts = await callGeminiRaw(contents, systemPrompt, { temperature, enableTools: false, task, maxOutputTokens });
   if (!parts) return null;
   const text = parts
     .map(p => p.text || '')
@@ -285,7 +332,9 @@ STRICT RULES:
         },
       ],
       undefined,
-      0.1
+      0.1,
+      'vision_ocr',
+      2048
     );
 
     if (!raw) return null;
@@ -1071,7 +1120,7 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
     if (
       context?.report?.inlineFilePath &&
       context?.report?.inlineMimeType &&
-      (!context.report.extractedText || context.report.extractedText.trim().length < 40) &&
+      (!context.report.extractedText || context.report.extractedText.trim().length < 80) &&
       fs.existsSync(context.report.inlineFilePath)
     ) {
       try {
@@ -1119,7 +1168,7 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
         temperature: 0.45,
         enableTools: shouldEnableTools || round > 0,
         maxOutputTokens: 768,
-        timeoutMs: 10000,
+        task: shouldEnableTools || round > 0 ? 'agent_tools' : 'chat',
       });
       if (!parts) break;
 
@@ -1466,7 +1515,13 @@ NEVER invent or guess any missing values or reference ranges.`;
       }
     }
 
-    const cloudResponse = await callGeminiContents([{ role: 'user', parts }], MEDICAL_SYSTEM_PROMPT, 0.25);
+    const cloudResponse = await callGeminiContents(
+      [{ role: 'user', parts }],
+      MEDICAL_SYSTEM_PROMPT,
+      0.25,
+      'report_summary',
+      2048
+    );
     if (cloudResponse) {
       let summary = cloudResponse;
       let findings = '';

@@ -55,6 +55,7 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
   const totalEntries = buf.readUInt16LE(eocdOffset + 10);
   let pos = cdOffset;
 
+  const sections: string[] = [];
   for (let idx = 0; idx < totalEntries && pos + 46 <= buf.length; idx++) {
     if (buf.readUInt32LE(pos) !== 0x02014b50) break;
     const compressionMethod = buf.readUInt16LE(pos + 10);
@@ -66,11 +67,16 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
     const entryName = buf.toString('utf8', pos + 46, pos + 46 + fileNameLen);
     pos += 46 + fileNameLen + extraLen + commentLen;
 
-    if (entryName === 'word/document.xml') {
-      if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) return '';
+    const isRelevantXml =
+      entryName === 'word/document.xml' ||
+      /^word\/(header|footer)\d*\.xml$/i.test(entryName);
+
+    if (isRelevantXml) {
+      if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
       const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
       const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
       const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      if (dataStart + compressedSize > buf.length) continue;
       const slice = buf.subarray(dataStart, dataStart + compressedSize);
 
       let xmlBytes: Buffer;
@@ -79,11 +85,11 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
       } else if (compressionMethod === 8) {
         xmlBytes = zlib.inflateRawSync(slice);
       } else {
-        return '';
+        continue;
       }
 
       const xml = xmlBytes.toString('utf8');
-      return decodeXmlEntities(
+      const text = decodeXmlEntities(
         xml
           .replace(/<\/w:p>/g, '\n')
           .replace(/<\/w:tr>/g, '\n')
@@ -92,9 +98,10 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
       )
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+      if (text) sections.push(text);
     }
   }
-  return '';
+  return sections.join('\n\n').trim();
 }
 
 function extractTextFromLegacyDocOrTxt(filePath: string, mimeType: string): string {
@@ -157,22 +164,22 @@ export async function extractDocumentTextAndConfidence(
     if (!ocrEnabled) {
       return { extractedText: '', ocrConfidence: 'low' };
     }
-    const [visionResult, tessResult] = await Promise.all([
-      extractClinicalTextWithGemini(filePath, mimeType),
-      extractTextWithTesseract(filePath),
-    ]);
-
-    if (visionResult && visionResult.text.length >= 20) {
-      extractedText = visionResult.text;
-      ocrConfidence = visionResult.confidence;
-    } else if (tessResult.text.length > 0) {
-      extractedText = tessResult.text;
-      ocrConfidence = tessResult.confidence >= 70 ? 'high' : tessResult.confidence >= 45 ? 'medium' : 'low';
-    } else if (visionResult?.text) {
+    // Optimization: run Gemini Vision OCR first; fall back to local Tesseract WASM only when Vision is unavailable or low-confidence
+    const visionResult = await extractClinicalTextWithGemini(filePath, mimeType);
+    if (visionResult && visionResult.text.length >= 20 && visionResult.confidence !== 'low') {
       extractedText = visionResult.text;
       ocrConfidence = visionResult.confidence;
     } else {
-      ocrConfidence = 'low';
+      const tessResult = await extractTextWithTesseract(filePath);
+      if (visionResult && visionResult.text.length >= tessResult.text.length && visionResult.text.length > 0) {
+        extractedText = visionResult.text;
+        ocrConfidence = visionResult.confidence;
+      } else if (tessResult.text.length > 0) {
+        extractedText = tessResult.text;
+        ocrConfidence = tessResult.confidence >= 70 ? 'high' : tessResult.confidence >= 45 ? 'medium' : 'low';
+      } else {
+        ocrConfidence = 'low';
+      }
     }
   } else if (isDocxMime(mimeType, filePath)) {
     try {

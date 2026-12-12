@@ -126,7 +126,6 @@ export const ClinicMapPage: React.FC = () => {
   const clientGoogleMapsKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
   const [googleMapsLoaded, setGoogleMapsLoaded] = useState(false);
   const [googleMapsError, setGoogleMapsError] = useState<string | null>(null);
-  const [serverGoogleConfigured, setServerGoogleConfigured] = useState<boolean | null>(null);
   const [mapStyle, setMapStyle] = useState<MapStyleLayer>('roadmap');
   const [showTrafficLayer, setShowTrafficLayer] = useState(false);
 
@@ -153,22 +152,22 @@ export const ClinicMapPage: React.FC = () => {
     navState.initialCoords ? { lat: navState.initialCoords.lat, lng: navState.initialCoords.lng } : null
   );
 
-  // Check backend Google Places & Routes configuration status
-  useEffect(() => {
-    api
-      .getDiscoveryConfig()
-      .then(res => {
-        if (res.success && res.data) {
-          setServerGoogleConfigured(Boolean(res.data.googleMapsConfigured));
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   // Load Google Maps JavaScript SDK (v=weekly) when client key is present
   useEffect(() => {
     if (!clientGoogleMapsKey) return;
     let active = true;
+    const w = window as any;
+    const prevAuthFailure = w.gm_authFailure;
+    w.gm_authFailure = () => {
+      if (active) {
+        setGoogleMapsLoaded(false);
+        setGoogleMapsError('Google Maps API key rejected or billing/Maps JS API not enabled; using OpenStreetMap instead.');
+      }
+      if (typeof prevAuthFailure === 'function') {
+        prevAuthFailure();
+      }
+    };
+
     loadGoogleMapsSdk(clientGoogleMapsKey)
       .then(() => {
         if (active) {
@@ -184,6 +183,7 @@ export const ClinicMapPage: React.FC = () => {
       });
     return () => {
       active = false;
+      w.gm_authFailure = prevAuthFailure;
     };
   }, [clientGoogleMapsKey]);
 
@@ -249,14 +249,14 @@ export const ClinicMapPage: React.FC = () => {
     const streetLayer = L.tileLayer(
       'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
       {
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; CARTO',
         maxZoom: 20,
       }
     );
     const satLayer = L.tileLayer(
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
-        attribution: 'Tiles &copy; Esri',
+        attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and &copy; OpenStreetMap contributors',
         maxZoom: 19,
       }
     );
@@ -335,7 +335,7 @@ export const ClinicMapPage: React.FC = () => {
       } finally {
         setIsSuggesting(false);
       }
-    }, 300);
+    }, 450);
     return () => clearTimeout(t);
   }, [manualQuery, locationMode]);
 
@@ -820,10 +820,10 @@ export const ClinicMapPage: React.FC = () => {
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                     useGoogleMapRenderer
                       ? 'bg-blue-50 text-[#1A73E8] border-blue-200'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                      : 'bg-teal-50 text-teal-800 border-teal-200'
                   }`}
                 >
-                  {useGoogleMapRenderer ? 'Google Maps Live (v=weekly)' : 'OpenStreetMap Live Fallback'}
+                  {useGoogleMapRenderer ? 'Google Maps Live (v=weekly)' : 'OpenStreetMap + Leaflet'}
                 </span>
               </div>
               <h1 className="text-xl font-black text-[#26364A] font-display">
@@ -1003,25 +1003,12 @@ export const ClinicMapPage: React.FC = () => {
           </div>
         </div>
 
-        {(!clientGoogleMapsKey || serverGoogleConfigured === false || googleMapsError) && (
+        {googleMapsError && (
           <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-[#0D47A1] text-xs flex items-start gap-2">
             <KeyRound className="w-4 h-4 text-[#1A73E8] shrink-0 mt-0.5" />
             <div>
-              <span className="font-bold">Google Maps Live Data Setup: </span>
-              <span>
-                {googleMapsError
-                  ? `${googleMapsError} `
-                  : 'Currently using free real-time OpenStreetMap + OSRM routing. '}
-                To enable full Google Maps (Satellite, Live Traffic, Google Places Ratings & Routes), set{' '}
-                <code className="px-1 py-0.5 bg-white rounded border border-blue-200 font-mono text-[11px]">
-                  GOOGLE_MAPS_API_KEY
-                </code>{' '}
-                in <code className="font-mono text-[11px]">server/.env</code> and{' '}
-                <code className="px-1 py-0.5 bg-white rounded border border-blue-200 font-mono text-[11px]">
-                  VITE_GOOGLE_MAPS_API_KEY
-                </code>{' '}
-                in <code className="font-mono text-[11px]">client/.env</code>.
-              </span>
+              <span className="font-bold">Map Provider Notice: </span>
+              <span>{googleMapsError}</span>
             </div>
           </div>
         )}

@@ -9,9 +9,9 @@ import {
   explainReport,
   generateReportSummary,
   getGeminiApiKey,
-  getGeminiModel,
   SakhiReportContext,
 } from '../services/ai.js';
+import { getModelManagerStatus } from '../services/geminiModelManager.js';
 import { extractDocumentTextAndConfidence } from '../services/documents.js';
 import {
   loadOrCreateSakhiSession,
@@ -85,9 +85,10 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
       ? queryOne('SELECT full_name FROM users WHERE id = ?', [req.user.userId])
       : null;
 
-    // Resolve authoritative Medical Report context from database when reportId is passed
+    // Resolve authoritative Medical Report or Document context from database
     let reportContext: SakhiReportContext | undefined;
     const requestedReportId = context?.report?.reportId || context?.reportId;
+    const requestedDocumentId = context?.report?.documentId || context?.documentId;
     if (requestedReportId) {
       if (!req.user?.userId) {
         res.status(401).json({ success: false, error: 'Authentication required to inspect medical reports' });
@@ -107,7 +108,7 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
         ? queryOne('SELECT * FROM documents WHERE id = ?', [report.document_id])
         : null;
       const uploadDir = getUploadDir();
-      const inlineFilePath = linkedDoc?.file_name ? path.resolve(uploadDir, linkedDoc.file_name) : undefined;
+      const inlineFilePath = linkedDoc?.file_name ? path.resolve(uploadDir, path.basename(linkedDoc.file_name)) : undefined;
 
       reportContext = {
         reportId: report.id,
@@ -119,6 +120,31 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
         findings: report.findings || '',
         inlineFilePath,
         inlineMimeType: linkedDoc?.mime_type,
+      };
+    } else if (requestedDocumentId) {
+      if (!req.user?.userId) {
+        res.status(401).json({ success: false, error: 'Authentication required to inspect medical documents' });
+        return;
+      }
+      const doc = queryOne('SELECT * FROM documents WHERE id = ?', [requestedDocumentId]);
+      if (!doc) {
+        res.status(404).json({ success: false, error: 'Selected document not found' });
+        return;
+      }
+      if (!canAccessPatientRecord(req.user.userId, req.user.activeRole, doc.patient_id)) {
+        res.status(403).json({ success: false, error: 'Access denied to this medical document' });
+        return;
+      }
+      const uploadDir = getUploadDir();
+      const inlineFilePath = doc.file_name ? path.resolve(uploadDir, path.basename(doc.file_name)) : undefined;
+      reportContext = {
+        reportId: doc.id,
+        reportName: doc.original_name,
+        category: doc.category,
+        reportDate: doc.created_at,
+        extractedText: doc.extracted_text || '',
+        inlineFilePath,
+        inlineMimeType: doc.mime_type,
       };
     } else if (context?.report) {
       reportContext = context.report;
@@ -288,9 +314,10 @@ router.post('/explain-report/:reportId', authenticateToken, async (req: Request,
 });
 
 // Get Sakhi AI Service Status
-router.get('/status', (_req: Request, res: Response): void => {
+router.get('/status', async (_req: Request, res: Response): Promise<void> => {
   const hasGeminiKey = Boolean(getGeminiApiKey());
-  const model = getGeminiModel();
+  const managerStatus = await getModelManagerStatus('chat');
+  const model = managerStatus.activeModel;
   res.json({
     success: true,
     data: {
@@ -298,6 +325,7 @@ router.get('/status', (_req: Request, res: Response): void => {
       activeEngine: hasGeminiKey ? `Gemini Cloud Active (${model})` : 'MediMate Clinical AI Agent (Native Active)',
       version: '2.6.0',
       model: hasGeminiKey ? model : 'clinical-native-v2',
+      modelManager: managerStatus,
       voiceIdentity: 'Natural Female Companion (English & Kannada)',
       wakeWordPhrase: 'Hey Sakhi',
       capabilities: [

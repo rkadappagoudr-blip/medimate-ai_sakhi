@@ -48,10 +48,7 @@ export const DoctorDashboard: React.FC = () => {
   };
 
   const handleStartConsultation = (appointmentId: string, patientId: string, isOnline: boolean) => {
-    const isDemo = appointmentId.startsWith('demo-');
-    const queryParams = isDemo
-      ? `?mode=${isOnline ? 'online' : 'offline'}`
-      : `?appointmentId=${appointmentId}&patientId=${patientId}&mode=${isOnline ? 'online' : 'offline'}`;
+    const queryParams = `?appointmentId=${appointmentId}&patientId=${patientId}&mode=${isOnline ? 'online' : 'offline'}`;
     if (!isOnline) {
       setActionMessage(`Patient called to consultation cabin. Consultation initiated.`);
       setTimeout(() => setActionMessage(''), 4000);

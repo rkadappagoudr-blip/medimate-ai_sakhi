@@ -363,6 +363,98 @@ router.get('/patient/:userId/records', authenticateToken, (req: Request, res: Re
   }
 });
 
+// Guardian Care Coordination Notes (DB-persisted)
+router.get('/care-notes/:patientUserId', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const guardianUserId = req.user!.userId;
+    const { patientUserId } = req.params;
+
+    const rel = queryOne(
+      `SELECT id FROM guardian_relationships WHERE patient_user_id = ? AND guardian_user_id = ? AND status = 'accepted'`,
+      [patientUserId, guardianUserId]
+    );
+    if (!rel) {
+      res.status(403).json({ success: false, error: 'Access unauthorized for this patient' });
+      return;
+    }
+
+    const notes = query(
+      `SELECT * FROM guardian_care_notes
+       WHERE patient_user_id = ? AND guardian_user_id = ?
+       ORDER BY created_at DESC, rowid DESC`,
+      [patientUserId, guardianUserId]
+    ).map(n => ({
+      id: n.id,
+      patientUserId: n.patient_user_id,
+      guardianUserId: n.guardian_user_id,
+      note: n.note,
+      createdAt: n.created_at,
+    }));
+
+    res.json({ success: true, data: notes });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to fetch care notes' });
+  }
+});
+
+router.post('/care-notes', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const guardianUserId = req.user!.userId;
+    const { patientUserId, note } = req.body || {};
+
+    if (!patientUserId || typeof note !== 'string' || !note.trim()) {
+      res.status(400).json({ success: false, error: 'Patient ID and non-empty care note are required' });
+      return;
+    }
+
+    const rel = queryOne(
+      `SELECT id FROM guardian_relationships WHERE patient_user_id = ? AND guardian_user_id = ? AND status = 'accepted'`,
+      [patientUserId, guardianUserId]
+    );
+    if (!rel) {
+      res.status(403).json({ success: false, error: 'Access unauthorized for this patient' });
+      return;
+    }
+
+    const id = uuidv4();
+    const cleanNote = note.trim().slice(0, 500);
+    const createdAt = new Date().toISOString();
+
+    execute(
+      `INSERT INTO guardian_care_notes (id, patient_user_id, guardian_user_id, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, patientUserId, guardianUserId, cleanNote, createdAt, createdAt]
+    );
+
+    res.status(201).json({
+      success: true,
+      data: { id, patientUserId, guardianUserId, note: cleanNote, createdAt },
+    });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to save care note' });
+  }
+});
+
+router.delete('/care-notes/:id', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const existing = queryOne(
+      'SELECT id FROM guardian_care_notes WHERE id = ? AND guardian_user_id = ?',
+      [req.params.id, req.user!.userId]
+    );
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Care note not found' });
+      return;
+    }
+    execute('DELETE FROM guardian_care_notes WHERE id = ? AND guardian_user_id = ?', [
+      req.params.id,
+      req.user!.userId,
+    ]);
+    res.json({ success: true, message: 'Care note deleted' });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to delete care note' });
+  }
+});
+
 // Revoke guardian relationship
 router.delete('/:id', authenticateToken, (req: Request, res: Response): void => {
   try {

@@ -83,6 +83,9 @@ export const api = {
   // Patients
   getPatientProfile: () => request<any>('/patients'),
   updatePatientProfile: (data: any) => request<any>('/patients', { method: 'PUT', body: JSON.stringify(data) }),
+  getVitals: () => request<any>('/patients/vitals'),
+  saveVitals: (data: { bp?: string; pulse?: string; sugar?: string; spo2?: string; temp?: string }) =>
+    request<any>('/patients/vitals', { method: 'POST', body: JSON.stringify(data) }),
   getAccessibility: () => request<any>('/patients/accessibility'),
   updateAccessibility: (data: any) => request<any>('/patients/accessibility', { method: 'PUT', body: JSON.stringify(data) }),
 
@@ -143,6 +146,10 @@ export const api = {
     request<any>(`/guardians/requests/${id}/respond`, { method: 'POST', body: JSON.stringify({ action }) }),
   getGuardianPendingRequests: () => request<any>('/guardians/pending-requests'),
   getPatientRecords: (patientUserId: string) => request<any>(`/guardians/patient/${patientUserId}/records`),
+  getCareNotes: (patientUserId: string) => request<any>(`/guardians/care-notes/${patientUserId}`),
+  addCareNote: (patientUserId: string, note: string) =>
+    request<any>('/guardians/care-notes', { method: 'POST', body: JSON.stringify({ patientUserId, note }) }),
+  deleteCareNote: (id: string) => request<any>(`/guardians/care-notes/${id}`, { method: 'DELETE' }),
   removeGuardian: (id: string) => request<any>(`/guardians/${id}`, { method: 'DELETE' }),
 
   // Consultations & Prescriptions

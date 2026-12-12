@@ -74,10 +74,34 @@ router.post('/', authenticateToken, (req: Request, res: Response): void => {
   }
 });
 
-// Get consultation by appointment
+// Get consultation by appointment (authorized for patient, assigned doctor, or accepted guardian)
 router.get('/appointment/:appointmentId', authenticateToken, (req: Request, res: Response): void => {
   try {
+    const appt = queryOne('SELECT id, patient_id, doctor_id FROM appointments WHERE id = ?', [
+      req.params.appointmentId,
+    ]);
     const cons = queryOne('SELECT * FROM consultations WHERE appointment_id = ?', [req.params.appointmentId]);
+
+    const patientId = cons?.patient_id || appt?.patient_id;
+    const doctorId = cons?.doctor_id || appt?.doctor_id;
+    if (patientId || doctorId) {
+      const uid = req.user!.userId;
+      const isParticipant = uid === patientId || uid === doctorId;
+      const isGuardian = patientId
+        ? Boolean(
+            queryOne(
+              `SELECT id FROM guardian_relationships
+               WHERE patient_user_id = ? AND guardian_user_id = ? AND status = 'accepted'`,
+              [patientId, uid]
+            )
+          )
+        : false;
+      if (!isParticipant && !isGuardian) {
+        res.status(403).json({ success: false, error: 'Access denied to this consultation' });
+        return;
+      }
+    }
+
     if (!cons) {
       res.json({ success: true, data: null });
       return;
@@ -103,13 +127,53 @@ router.post('/send-to-doctor', authenticateToken, (req: Request, res: Response):
     const patientId = req.user!.userId;
     const { doctorId, message, includeVitals, includeReports } = req.body;
 
-    if (!doctorId || !message) {
+    if (!doctorId || !message || typeof message !== 'string' || !message.trim()) {
       res.status(400).json({ success: false, error: 'Doctor ID and message are required' });
+      return;
+    }
+
+    const doctor = queryOne('SELECT id FROM users WHERE id = ?', [doctorId]);
+    if (!doctor) {
+      res.status(404).json({ success: false, error: 'Target doctor was not found' });
       return;
     }
 
     const patient = queryOne('SELECT full_name, email, phone FROM users WHERE id = ?', [patientId]);
     const patientName = patient?.full_name || 'Patient';
+
+    const attachments: string[] = [];
+    if (includeVitals) {
+      const latestVitals = queryOne(
+        'SELECT bp, pulse, sugar, spo2, temp, recorded_at FROM patient_vitals WHERE patient_id = ? ORDER BY recorded_at DESC, rowid DESC LIMIT 1',
+        [patientId]
+      );
+      if (latestVitals) {
+        const parts = [
+          latestVitals.bp ? `BP ${latestVitals.bp}` : null,
+          latestVitals.pulse ? `HR ${latestVitals.pulse} BPM` : null,
+          latestVitals.sugar ? `Glucose ${latestVitals.sugar} mg/dL` : null,
+          latestVitals.spo2 ? `SpO2 ${latestVitals.spo2}%` : null,
+          latestVitals.temp ? `Temp ${latestVitals.temp}°F` : null,
+        ].filter(Boolean);
+        attachments.push(parts.length > 0 ? `[Latest Vitals: ${parts.join(', ')}]` : '[Latest Vitals Attached]');
+      } else {
+        attachments.push('[No recorded vitals yet]');
+      }
+    }
+
+    if (includeReports) {
+      const recentReports = query(
+        'SELECT report_name, report_date FROM medical_reports WHERE patient_id = ? ORDER BY created_at DESC LIMIT 3',
+        [patientId]
+      );
+      if (recentReports.length > 0) {
+        attachments.push(
+          `[Recent Reports: ${recentReports.map(r => `${r.report_name} (${r.report_date || 'undated'})`).join('; ')}]`
+        );
+      } else {
+        attachments.push('[No uploaded diagnostic reports]');
+      }
+    }
 
     // Insert high-priority notification for doctor
     execute(
@@ -119,7 +183,7 @@ router.post('/send-to-doctor', authenticateToken, (req: Request, res: Response):
         uuidv4(),
         doctorId,
         `Clinical Update from ${patientName}`,
-        `${patientName} sent a direct update: "${message}". ${includeVitals ? '[Attached: Latest Clinical Vitals]' : ''} ${includeReports ? '[Attached: Recent Diagnostic Reports]' : ''}`
+        `${patientName} sent a direct update: "${message.trim()}"${attachments.length > 0 ? ' ' + attachments.join(' ') : ''}`
       ]
     );
 

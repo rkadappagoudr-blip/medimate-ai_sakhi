@@ -3,7 +3,11 @@
 // Uses Gemini Multimodal Audio to verify & transcribe spoken user audio
 // ============================================
 
-import { getGeminiApiKey, getGeminiModel } from './ai.js';
+import {
+  executeGeminiWithFallback,
+  getGeminiRuntimeConfig,
+  shouldUseThinkingConfig,
+} from './geminiModelManager.js';
 
 export interface TranscriptionVerificationResult {
   transcript: string;
@@ -25,8 +29,8 @@ export async function transcribeAudioWithGemini(
   mimeType: string,
   language: 'en' | 'kn' = 'en'
 ): Promise<TranscriptionVerificationResult> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
+  const cfg = getGeminiRuntimeConfig();
+  if (!cfg.apiKey) {
     return {
       transcript: '',
       confidence: 0,
@@ -71,67 +75,99 @@ Respond ONLY with valid JSON (no markdown fences):
   "reason": "<brief reason if unclear, otherwise null>"
 }`;
 
-  const model = getGeminiModel();
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
-  try {
-    const generationConfig: Record<string, any> = {
-      temperature: 0.0,
-      maxOutputTokens: 256,
-      responseMimeType: 'application/json',
-    };
-    if (model.startsWith('gemini-2.5')) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
+  const execution = await executeGeminiWithFallback<TranscriptionVerificationResult>(
+    'audio_transcription',
+    async model => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), cfg.audioTimeoutMs);
+      try {
+        const generationConfig: Record<string, any> = {
+          temperature: 0.0,
+          maxOutputTokens: 256,
+          responseMimeType: 'application/json',
+        };
+        if (shouldUseThinkingConfig(model)) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
 
-    const url = `${GEMINI_BASE_URL}/${model}:generateContent?key=${apiKey}`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
-              { inlineData: { mimeType: normalizedMime, data: base64Audio } },
+        const url = `${GEMINI_BASE_URL}/${model}:generateContent?key=${cfg.apiKey}`;
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: prompt },
+                  { inlineData: { mimeType: normalizedMime, data: base64Audio } },
+                ],
+              },
             ],
-          },
-        ],
-        generationConfig,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+            generationConfig,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
 
-    const raw = await response.text();
-    if (raw) {
-      const parsedResp = JSON.parse(raw);
-      const rawText = parsedResp?.candidates?.[0]?.content?.parts
-        ?.map((p: any) => p.text || '')
-        .join('')
-        .trim();
+        const raw = await response.text();
+        if (!raw) {
+          return { ok: false, httpStatus: response.status, errorMessage: 'Empty response', retryable: true };
+        }
 
-      if (rawText) {
-        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const result = JSON.parse(jsonMatch[0]);
-          const transcript = String(result.transcript || '').trim();
-          const confidence = Math.max(0, Math.min(1, Number(result.confidence ?? (transcript ? 0.9 : 0))));
-          const unclear = Boolean(result.unclear) || !transcript || confidence < 0.65;
+        const parsedResp = JSON.parse(raw);
+        if (!response.ok || parsedResp?.error) {
+          const errMsg = parsedResp?.error?.message || `HTTP ${response.status}`;
+          const isCap = response.status === 400 && /mime|audio|json|thinking|unsupported/i.test(errMsg);
           return {
-            transcript,
-            confidence,
-            unclear,
-            reason: result.reason ? String(result.reason) : undefined,
-            provider: 'gemini_audio',
+            ok: false,
+            httpStatus: response.status,
+            errorMessage: errMsg,
+            unsupportedModel: response.status === 404 || isCap,
+            retryable: response.status === 429 || response.status >= 500 || isCap,
           };
         }
+
+        const rawText = parsedResp?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => p.text || '')
+          .join('')
+          .trim();
+
+        if (rawText) {
+          const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const result = JSON.parse(jsonMatch[0]);
+            const transcript = String(result.transcript || '').trim();
+            const confidence = Math.max(0, Math.min(1, Number(result.confidence ?? (transcript ? 0.9 : 0))));
+            const unclear = Boolean(result.unclear) || !transcript || confidence < 0.65;
+            return {
+              ok: true,
+              httpStatus: response.status,
+              data: {
+                transcript,
+                confidence,
+                unclear,
+                reason: result.reason ? String(result.reason) : undefined,
+                provider: 'gemini_audio',
+              },
+            };
+          }
+        }
+
+        return { ok: false, httpStatus: response.status, errorMessage: 'Unparseable transcript JSON', retryable: true };
+      } catch (err: any) {
+        clearTimeout(timeoutId);
+        return {
+          ok: false,
+          errorMessage: err?.message || 'error',
+          retryable: true,
+        };
       }
     }
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    console.warn(`[Speech STT] ${model} request failed:`, err?.message || 'error');
+  );
+
+  if (execution.ok && execution.data) {
+    return execution.data;
   }
 
   return {

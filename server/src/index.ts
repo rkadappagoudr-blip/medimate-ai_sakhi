@@ -295,13 +295,15 @@ function getNetworkAddresses(): string[] {
   return addresses;
 }
 
+let activeServer: ReturnType<typeof app.listen> | null = null;
+
 // Start Server
 export async function start() {
   try {
     await initializeDatabase();
     await seedInitialData();
     const portNum = Number(PORT);
-    app.listen(portNum, '0.0.0.0', () => {
+    const server = app.listen(portNum, '0.0.0.0', () => {
       console.log(`\n======================================================`);
       console.log(`🏥 MediMate AI Full-Stack Server is Running!`);
       console.log(`➜ Local:   http://localhost:${portNum}`);
@@ -311,8 +313,24 @@ export async function start() {
       });
       console.log(`======================================================\n`);
     });
+
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        console.error(
+          `[Server Startup Failure]: Port ${portNum} is already in use. Stop the existing server process on port ${portNum} or set a different PORT in server/.env.`
+        );
+      } else {
+        console.error('[Server Error]:', err);
+      }
+      closeDatabase();
+      process.exit(1);
+    });
+
+    activeServer = server;
+    return server;
   } catch (error) {
     console.error('[Server Startup Failure]:', error);
+    return null;
   }
 }
 
@@ -320,9 +338,20 @@ export { app, seedInitialData };
 
 if (!process.env.VITEST) {
   start();
+  let shuttingDown = false;
   const handleShutdown = () => {
-    closeDatabase();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const finish = () => {
+      closeDatabase();
+      process.exit(0);
+    };
+    if (activeServer) {
+      activeServer.close(() => finish());
+      setTimeout(finish, 1500).unref();
+    } else {
+      finish();
+    }
   };
   process.once('SIGINT', handleShutdown);
   process.once('SIGTERM', handleShutdown);

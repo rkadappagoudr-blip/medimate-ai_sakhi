@@ -61,6 +61,7 @@ export interface SakhiMessage {
 export interface SakhiReportContextData {
   type: 'report';
   reportId: string;
+  documentId?: string;
   reportName: string;
   category?: string;
   reportDate?: string;
@@ -650,6 +651,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (effectiveContext?.type === 'report') {
           contextPayload.report = {
             reportId: effectiveContext.reportId,
+            documentId: effectiveContext.documentId,
             reportName: effectiveContext.reportName,
             category: effectiveContext.category,
             reportDate: effectiveContext.reportDate,

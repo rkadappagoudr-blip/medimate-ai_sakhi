@@ -384,6 +384,35 @@ function createTables(database: Database): void {
     )
   `);
 
+  database.run(`
+    CREATE TABLE IF NOT EXISTS patient_vitals (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      bp TEXT,
+      pulse TEXT,
+      sugar TEXT,
+      spo2 TEXT,
+      temp TEXT,
+      recorded_by TEXT,
+      recorded_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (patient_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS guardian_care_notes (
+      id TEXT PRIMARY KEY,
+      patient_user_id TEXT NOT NULL,
+      guardian_user_id TEXT NOT NULL,
+      note TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (patient_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (guardian_user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+
   // Create indexes for frequently queried columns
   database.run(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_patient_profiles_user_id ON patient_profiles(user_id)`);
@@ -405,6 +434,8 @@ function createTables(database: Database): void {
   database.run(`CREATE INDEX IF NOT EXISTS idx_sakhi_sessions_user_id ON sakhi_sessions(user_id)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_sakhi_messages_session_id ON sakhi_messages(session_id)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_sakhi_user_memory_user_id ON sakhi_user_memory(user_id)`);
+  database.run(`CREATE INDEX IF NOT EXISTS idx_patient_vitals_patient_id ON patient_vitals(patient_id)`);
+  database.run(`CREATE INDEX IF NOT EXISTS idx_guardian_care_notes_patient ON guardian_care_notes(patient_user_id, guardian_user_id)`);
 
   // Safe schema migrations for existing SQLite databases
   const ensureColumn = (table: string, column: string, definition: string) => {

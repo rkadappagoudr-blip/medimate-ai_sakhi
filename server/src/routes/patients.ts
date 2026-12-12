@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { v4 as uuidv4 } from 'uuid';
 import { authenticateToken } from '../middleware/auth.js';
 import { queryOne, execute } from '../db/helpers.js';
 
@@ -185,6 +186,82 @@ router.put('/accessibility', authenticateToken, (req: Request, res: Response): v
     res.status(500).json({ success: false, error: 'Failed to update accessibility preferences' });
   }
 });
+
+// Get latest patient vitals reading
+router.get('/vitals', authenticateToken, (req: Request, res: Response): void => {
+  try {
+    const userId = req.user!.userId;
+    const latest = queryOne(
+      'SELECT * FROM patient_vitals WHERE patient_id = ? ORDER BY recorded_at DESC, rowid DESC LIMIT 1',
+      [userId]
+    );
+
+    if (!latest) {
+      res.json({ success: true, data: null });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        id: latest.id,
+        patientId: latest.patient_id,
+        bp: latest.bp || '',
+        pulse: latest.pulse || '',
+        sugar: latest.sugar || '',
+        spo2: latest.spo2 || '',
+        temp: latest.temp || '',
+        recordedAt: latest.recorded_at,
+      },
+    });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to fetch patient vitals' });
+  }
+});
+
+// Save a new patient vitals reading
+const saveVitalsHandler = (req: Request, res: Response): void => {
+  try {
+    const userId = req.user!.userId;
+    const { bp, pulse, sugar, spo2, temp } = req.body || {};
+
+    const clean = {
+      bp: typeof bp === 'string' ? bp.trim().slice(0, 32) : '',
+      pulse: typeof pulse === 'string' || typeof pulse === 'number' ? String(pulse).trim().slice(0, 16) : '',
+      sugar: typeof sugar === 'string' || typeof sugar === 'number' ? String(sugar).trim().slice(0, 16) : '',
+      spo2: typeof spo2 === 'string' || typeof spo2 === 'number' ? String(spo2).trim().slice(0, 16) : '',
+      temp: typeof temp === 'string' || typeof temp === 'number' ? String(temp).trim().slice(0, 16) : '',
+    };
+
+    if (!clean.bp && !clean.pulse && !clean.sugar && !clean.spo2 && !clean.temp) {
+      res.status(400).json({ success: false, error: 'At least one vital measurement is required' });
+      return;
+    }
+
+    const id = uuidv4();
+    const recordedAt = new Date().toISOString();
+    execute(
+      `INSERT INTO patient_vitals (id, patient_id, bp, pulse, sugar, spo2, temp, recorded_by, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, userId, clean.bp || null, clean.pulse || null, clean.sugar || null, clean.spo2 || null, clean.temp || null, userId, recordedAt]
+    );
+
+    res.status(201).json({
+      success: true,
+      data: {
+        id,
+        patientId: userId,
+        ...clean,
+        recordedAt,
+      },
+    });
+  } catch {
+    res.status(500).json({ success: false, error: 'Failed to save patient vitals' });
+  }
+};
+
+router.post('/vitals', authenticateToken, saveVitalsHandler);
+router.put('/vitals', authenticateToken, saveVitalsHandler);
 
 export default router;
 

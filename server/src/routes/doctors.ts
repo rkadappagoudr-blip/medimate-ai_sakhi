@@ -43,15 +43,15 @@ router.get('/profile/me', authenticateToken, (req: Request, res: Response): void
         fullName: d.full_name,
         email: d.email,
         phone: d.phone,
-        specialization: d.specialization || 'Cardiologist',
-        licenseNumber: d.license_number || 'KA-MED-44219',
-        clinicName: d.clinic_name || 'HeartCare Specialty Clinic',
-        clinicAddress: d.clinic_address || 'Indiranagar, Bengaluru, Karnataka',
-        bio: d.bio || 'Senior Consultant Cardiologist specializing in preventive care and chronic illness oversight.',
-        experience: d.experience || 14,
-        consultationFee: d.consultation_fee || 800,
-        isVerified: Boolean(d.is_verified ?? 1),
-        availableForOnline: Boolean(d.available_for_online ?? 1),
+        specialization: d.specialization || '',
+        licenseNumber: d.license_number || '',
+        clinicName: d.clinic_name || '',
+        clinicAddress: d.clinic_address || '',
+        bio: d.bio || '',
+        experience: d.experience ?? 0,
+        consultationFee: d.consultation_fee ?? 0,
+        isVerified: Boolean(d.is_verified),
+        availableForOnline: Boolean(d.available_for_online),
       }
     });
   } catch (error) {
@@ -84,83 +84,21 @@ router.get('/queue', authenticateToken, (req: Request, res: Response): void => {
       ORDER BY a.date ASC, a.time_slot ASC
     `, [doctorId]);
 
-    // Format results with clear online vs offline status
+    // Format results with clear online vs offline status (real DB appointments only)
     const formatted = queue.map(q => ({
       appointmentId: q.appointment_id,
       patientId: q.patient_id,
       patientName: q.patient_name || 'Patient',
-      patientPhone: q.patient_phone || '+91 99887 76655',
+      patientPhone: q.patient_phone || '',
       patientEmail: q.patient_email,
       date: q.date,
-      timeSlot: q.time_slot || '10:30 AM',
+      timeSlot: q.time_slot || '',
       consultationType: q.consultation_type === 'online' ? 'Online' : 'Offline (In-Clinic)',
       isOnline: q.consultation_type === 'online',
       status: q.status,
       symptoms: q.symptoms || 'General clinical review',
-      bloodGroup: q.blood_group || 'B+'
+      bloodGroup: q.blood_group || 'Not specified',
     }));
-
-    // If queue is empty in dev, provide standard sample queue entries so doctor has active patients to review
-    if (formatted.length === 0) {
-      formatted.push(
-        {
-          appointmentId: 'demo-q1',
-          patientId: 'demo-p1',
-          patientName: 'Vikas Sharma',
-          patientPhone: '+91 98451 12345',
-          patientEmail: 'vikas.sharma@gmail.com',
-          date: new Date().toISOString().split('T')[0],
-          timeSlot: '10:00 AM',
-          consultationType: 'Online',
-          isOnline: true,
-          status: 'in_progress',
-          symptoms: 'Mild chest tightness after routine walk, reviewing ECG',
-          bloodGroup: 'O+'
-        },
-        {
-          appointmentId: 'demo-q2',
-          patientId: 'demo-p2',
-          patientName: 'Meera Iyer',
-          patientPhone: '+91 98765 67890',
-          patientEmail: 'meera.iyer@gmail.com',
-          date: new Date().toISOString().split('T')[0],
-          timeSlot: '10:45 AM',
-          consultationType: 'Offline (In-Clinic)',
-          isOnline: false,
-          status: 'confirmed',
-          symptoms: 'Routine hypertension 3-month review and medication dosage adjustment',
-          bloodGroup: 'B+'
-        },
-        {
-          appointmentId: 'demo-q3',
-          patientId: 'demo-p3',
-          patientName: 'Arjun Verma',
-          patientPhone: '+91 98112 33445',
-          patientEmail: 'arjun.verma@gmail.com',
-          date: new Date().toISOString().split('T')[0],
-          timeSlot: '11:15 AM',
-          consultationType: 'Online',
-          isOnline: true,
-          status: 'confirmed',
-          symptoms: 'Follow-up regarding cholesterol lab report results',
-          bloodGroup: 'A+'
-        },
-        {
-          appointmentId: 'demo-q4',
-          patientId: 'demo-p4',
-          patientName: 'Priya Kulkarni',
-          patientPhone: '+91 97412 88990',
-          patientEmail: 'priya.k@gmail.com',
-          date: new Date().toISOString().split('T')[0],
-          timeSlot: '11:50 AM',
-          consultationType: 'Offline (In-Clinic)',
-          isOnline: false,
-          status: 'confirmed',
-          symptoms: 'Palpitations during exercise and stress',
-          bloodGroup: 'AB+'
-        }
-      );
-    }
 
     res.json({ success: true, data: formatted });
   } catch (error) {
@@ -181,19 +119,18 @@ router.get('/attendance-stats', authenticateToken, (req: Request, res: Response)
       const dateStr = d.toISOString().split('T')[0];
       const dayLabel = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
-      const countRes = queryOne(`
+      const onlineRes = queryOne(`
         SELECT COUNT(*) as count FROM appointments 
-        WHERE doctor_id = ? AND date = ? AND status = 'completed'
+        WHERE doctor_id = ? AND date = ? AND status = 'completed' AND consultation_type = 'online'
+      `, [doctorId, dateStr]);
+      const offlineRes = queryOne(`
+        SELECT COUNT(*) as count FROM appointments 
+        WHERE doctor_id = ? AND date = ? AND status = 'completed' AND consultation_type != 'online'
       `, [doctorId, dateStr]);
 
-      let count = countRes?.count || 0;
-      if (count === 0) {
-        const demoStats = [9, 13, 11, 16, 12, 15, 10];
-        count = demoStats[6 - i];
-      }
-
-      const online = Math.round(count * 0.45);
-      const offline = count - online;
+      const online = Number(onlineRes?.count || 0);
+      const offline = Number(offlineRes?.count || 0);
+      const count = online + offline;
 
       history.push({
         date: dateStr,
@@ -327,15 +264,41 @@ router.get('/availability/me', authenticateToken, (req: Request, res: Response):
   }
 });
 
-// Set availability slot
+// Set availability slot (upsert per day of week, doctor only)
 router.post('/availability', authenticateToken, (req: Request, res: Response): void => {
   try {
+    if (!req.user!.roles.includes('doctor')) {
+      res.status(403).json({ success: false, error: 'Only doctors can manage consultation availability' });
+      return;
+    }
+
     const { dayOfWeek, startTime, endTime, slotDuration } = req.body;
+    const dayNum = Number(dayOfWeek);
+    if (!Number.isInteger(dayNum) || dayNum < 0 || dayNum > 6) {
+      res.status(400).json({ success: false, error: 'dayOfWeek must be an integer between 0 and 6' });
+      return;
+    }
+
+    const existing = queryOne(
+      'SELECT id FROM doctor_availability WHERE doctor_id = ? AND day_of_week = ?',
+      [req.user!.userId, dayNum]
+    );
+    if (existing) {
+      execute(
+        `UPDATE doctor_availability
+         SET start_time = ?, end_time = ?, slot_duration = ?, is_active = 1
+         WHERE id = ?`,
+        [startTime || '09:00', endTime || '17:00', slotDuration || 30, existing.id]
+      );
+      res.status(200).json({ success: true, data: { id: existing.id } });
+      return;
+    }
+
     const id = uuidv4();
     execute(
       `INSERT INTO doctor_availability (id, doctor_id, day_of_week, start_time, end_time, slot_duration, is_active)
        VALUES (?, ?, ?, ?, ?, ?, 1)`,
-      [id, req.user!.userId, dayOfWeek, startTime || '09:00', endTime || '17:00', slotDuration || 30]
+      [id, req.user!.userId, dayNum, startTime || '09:00', endTime || '17:00', slotDuration || 30]
     );
     res.status(201).json({ success: true, data: { id } });
   } catch (error) {

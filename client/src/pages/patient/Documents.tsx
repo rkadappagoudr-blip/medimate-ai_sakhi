@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { FileText, Upload, Trash2, Download, Search, Filter, AlertCircle, FileCheck2, Eye, ExternalLink } from 'lucide-react';
+import { FileText, Upload, Trash2, Download, Search, Filter, AlertCircle, FileCheck2, Eye, ExternalLink, Sparkles } from 'lucide-react';
 import { api } from '../../services/api';
+import { useSakhi } from '../../contexts/SakhiContext';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -21,6 +22,7 @@ export const DocumentsPage: React.FC = () => {
   const [docCategory, setDocCategory] = useState('health_insurance');
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const { openSakhi } = useSakhi();
 
   const loadDocuments = async () => {
     setIsLoading(true);
@@ -35,6 +37,45 @@ export const DocumentsPage: React.FC = () => {
   useEffect(() => {
     loadDocuments();
   }, [category]);
+
+  // Poll automatically while any uploaded document is pending OCR/text extraction
+  useEffect(() => {
+    const pendingIds = documents
+      .filter(d => d.processingStatus === 'pending' || d.processingStatus === 'processing')
+      .map(d => d.id);
+    if (pendingIds.length === 0) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.getDocuments(category === 'all' ? undefined : category, search || undefined);
+        if (res.success && Array.isArray(res.data)) {
+          setDocuments(res.data);
+          if (viewingDoc) {
+            const refreshed = res.data.find((d: any) => d.id === viewingDoc.id);
+            if (refreshed) setViewingDoc(refreshed);
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }, 2200);
+    return () => clearTimeout(timer);
+  }, [documents, category, search, viewingDoc]);
+
+  const handleAnalyzeWithSakhi = (doc: any) => {
+    openSakhi({
+      context: {
+        type: 'report',
+        reportId: '',
+        documentId: doc.id,
+        reportName: doc.originalName,
+        category: doc.category,
+        reportDate: doc.createdAt,
+        extractedText: doc.extractedText || '',
+      },
+      initialPrompt: `Please read and analyze my uploaded document "${doc.originalName}" and explain any health checkup details or medical terms in simple language.`,
+    });
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,6 +227,14 @@ export const DocumentsPage: React.FC = () => {
               <div className="mt-4 pt-3 border-t border-[#EDF6FD] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <button
+                    onClick={() => handleAnalyzeWithSakhi(doc)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 px-2.5 py-1.5 rounded-xl border border-teal-200 transition-colors"
+                    title="Analyze with Sakhi AI"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> Ask Sakhi
+                  </button>
+
+                  <button
                     onClick={() => setViewingDoc(doc)}
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1976D2] hover:text-[#0D47A1] bg-[#EDF6FD] hover:bg-[#D7EBFB] px-3 py-1.5 rounded-xl border border-[#D7EBFB] transition-colors shadow-2xs"
                     title="View Document Preview"
@@ -231,7 +280,7 @@ export const DocumentsPage: React.FC = () => {
             <input
               type="file"
               required
-              accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.webp"
+              accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tiff"
               onChange={e => setSelectedFile(e.target.files?.[0] || null)}
               className="block w-full text-xs text-midnight-700 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer"
             />
@@ -331,15 +380,28 @@ export const DocumentsPage: React.FC = () => {
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-3 border-t border-[#EDF6FD]">
-              <a
-                href={api.getDocumentUrl(viewingDoc.id, 'view')}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#1976D2] hover:bg-[#EDF6FD] border border-transparent hover:border-[#D7EBFB] transition-all"
-              >
-                <ExternalLink className="w-3.5 h-3.5" /> Open in New Tab
-              </a>
+            <div className="flex items-center justify-between pt-3 border-t border-[#EDF6FD] gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const doc = viewingDoc;
+                    setViewingDoc(null);
+                    handleAnalyzeWithSakhi(doc);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> Analyze with Sakhi
+                </button>
+                <a
+                  href={api.getDocumentUrl(viewingDoc.id, 'view')}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#1976D2] hover:bg-[#EDF6FD] border border-transparent hover:border-[#D7EBFB] transition-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open in New Tab
+                </a>
+              </div>
 
               <a
                 href={api.getDocumentUrl(viewingDoc.id, 'download')}

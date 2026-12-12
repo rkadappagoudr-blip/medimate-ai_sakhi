@@ -10,11 +10,9 @@ export const CareCoordinationPage: React.FC = () => {
   const [patients, setPatients] = useState<any[]>([]);
   const [doctors, setDoctors] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
-  const [careNotes, setCareNotes] = useState<string[]>([
-    'Ensure blood pressure check every Tuesday morning.',
-    'Remind about post-lunch Metformin dose with full glass of water.',
-  ]);
+  const [careNotes, setCareNotes] = useState<Array<{ id: string; note: string; createdAt?: string }>>([]);
   const [newNote, setNewNote] = useState('');
+  const [isSavingNote, setIsSavingNote] = useState(false);
 
   // Booking modal
   const [isBookModalOpen, setIsBookModalOpen] = useState(false);
@@ -39,15 +37,44 @@ export const CareCoordinationPage: React.FC = () => {
     });
   }, []);
 
-  const handleAddNote = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (!selectedPatientId) {
+      setCareNotes([]);
+      return;
+    }
+    api.getCareNotes(selectedPatientId)
+      .then(res => {
+        if (res.success && Array.isArray(res.data)) {
+          setCareNotes(res.data);
+        }
+      })
+      .catch(() => setCareNotes([]));
+  }, [selectedPatientId]);
+
+  const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newNote.trim()) return;
-    setCareNotes(prev => [newNote.trim(), ...prev]);
-    setNewNote('');
+    if (!newNote.trim() || !selectedPatientId) return;
+    setIsSavingNote(true);
+    try {
+      const res = await api.addCareNote(selectedPatientId, newNote.trim());
+      if (res.success && res.data) {
+        setCareNotes(prev => [res.data, ...prev]);
+        setNewNote('');
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save care note');
+    } finally {
+      setIsSavingNote(false);
+    }
   };
 
-  const handleDeleteNote = (index: number) => {
-    setCareNotes(prev => prev.filter((_, i) => i !== index));
+  const handleDeleteNote = async (noteId: string) => {
+    try {
+      await api.deleteCareNote(noteId);
+      setCareNotes(prev => prev.filter(n => n.id !== noteId));
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete care note');
+    }
   };
 
   const handleBookOnBehalf = async () => {
@@ -130,7 +157,7 @@ export const CareCoordinationPage: React.FC = () => {
             onChange={e => setNewNote(e.target.value)}
             className="flex-1 rounded-xl border border-midnight-200 px-3.5 py-2.5 text-xs text-midnight-950 focus:outline-none focus:ring-2 focus:ring-teal-500"
           />
-          <Button type="submit" variant="primary" size="sm">
+          <Button type="submit" variant="primary" size="sm" isLoading={isSavingNote} disabled={!selectedPatientId}>
             Add Note
           </Button>
         </form>
@@ -139,14 +166,14 @@ export const CareCoordinationPage: React.FC = () => {
           {careNotes.length === 0 ? (
             <p className="text-xs text-midnight-500 py-3 text-center">No care notes currently. Add one above.</p>
           ) : (
-            careNotes.map((note, idx) => (
-              <div key={idx} className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white border border-[#D7EBFB] text-xs text-[#26364A] shadow-2xs group">
+            careNotes.map(item => (
+              <div key={item.id} className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white border border-[#D7EBFB] text-xs text-[#26364A] shadow-2xs group">
                 <div className="flex items-center gap-2.5 flex-1">
                   <span className="w-2 h-2 rounded-full bg-[#26A69A] shrink-0" />
-                  <span className="font-medium">{note}</span>
+                  <span className="font-medium">{item.note}</span>
                 </div>
                 <button
-                  onClick={() => handleDeleteNote(idx)}
+                  onClick={() => handleDeleteNote(item.id)}
                   className="p-1.5 text-[#546E7A] hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
                   title="Delete Note"
                 >

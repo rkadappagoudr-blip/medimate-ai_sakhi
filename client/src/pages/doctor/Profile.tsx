@@ -16,13 +16,13 @@ export const DoctorProfilePage: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [specialization, setSpecialization] = useState('Cardiologist');
+  const [specialization, setSpecialization] = useState('');
   const [licenseNumber, setLicenseNumber] = useState('');
   const [clinicName, setClinicName] = useState('');
   const [clinicAddress, setClinicAddress] = useState('');
   const [bio, setBio] = useState('');
-  const [experience, setExperience] = useState<number>(14);
-  const [consultationFee, setConsultationFee] = useState<number>(800);
+  const [experience, setExperience] = useState<number>(0);
+  const [consultationFee, setConsultationFee] = useState<number>(0);
   const [availableForOnline, setAvailableForOnline] = useState(true);
 
   const loadProfile = async () => {
@@ -35,13 +35,13 @@ export const DoctorProfilePage: React.FC = () => {
         setFullName(d.fullName || '');
         setEmail(d.email || '');
         setPhone(d.phone || '');
-        setSpecialization(d.specialization || 'Cardiologist');
-        setLicenseNumber(d.licenseNumber || 'KA-MED-44219');
-        setClinicName(d.clinicName || 'HeartCare Specialty Clinic');
-        setClinicAddress(d.clinicAddress || 'Indiranagar, Bengaluru, Karnataka');
+        setSpecialization(d.specialization || '');
+        setLicenseNumber(d.licenseNumber || '');
+        setClinicName(d.clinicName || '');
+        setClinicAddress(d.clinicAddress || '');
         setBio(d.bio || '');
-        setExperience(d.experience || 14);
-        setConsultationFee(d.consultationFee || 800);
+        setExperience(d.experience ?? 0);
+        setConsultationFee(d.consultationFee ?? 0);
         setAvailableForOnline(Boolean(d.availableForOnline));
       }
     } finally {

@@ -1,10 +1,13 @@
 import { Router, Request, Response } from 'express';
+import path from 'path';
+import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import { authenticateToken } from '../middleware/auth.js';
 import { uploadSingle } from '../middleware/upload.js';
 import { query, queryOne, execute } from '../db/helpers.js';
-import { processDocument } from '../services/documents.js';
+import { extractDocumentTextAndConfidence, processDocument } from '../services/documents.js';
 import { generateReportSummary } from '../services/ai.js';
+import { getUploadDir } from '../config/env.js';
 
 const router = Router();
 
@@ -142,7 +145,7 @@ router.get('/:id', authenticateToken, (req: Request, res: Response): void => {
   }
 });
 
-// Re-generate summary
+// Re-generate summary (re-runs extraction if needed and passes file fallback to Gemini)
 router.post('/:id/summarize', authenticateToken, async (req: Request, res: Response): Promise<void> => {
   try {
     const r = queryOne('SELECT * FROM medical_reports WHERE id = ?', [req.params.id]);
@@ -156,19 +159,51 @@ router.post('/:id/summarize', authenticateToken, async (req: Request, res: Respo
       return;
     }
 
-    const { summary, findings } = await generateReportSummary(r.extracted_text || '', r.report_name);
-    execute('UPDATE medical_reports SET ai_summary = ?, findings = ? WHERE id = ?', [summary, findings, r.id]);
+    const linkedDoc = r.document_id
+      ? queryOne('SELECT * FROM documents WHERE id = ?', [r.document_id])
+      : null;
+    const uploadDir = getUploadDir();
+    const filePath = linkedDoc?.file_name ? path.resolve(uploadDir, path.basename(linkedDoc.file_name)) : undefined;
+    const mimeType = linkedDoc?.mime_type || undefined;
+
+    let extractedText = r.extracted_text || linkedDoc?.extracted_text || '';
+    let ocrConfidence: 'high' | 'medium' | 'low' | undefined;
+    if (filePath && mimeType && fs.existsSync(filePath) && extractedText.trim().length < 25) {
+      const fresh = await extractDocumentTextAndConfidence(filePath, mimeType);
+      if (fresh.extractedText.length > extractedText.length) {
+        extractedText = fresh.extractedText;
+      }
+      ocrConfidence = fresh.ocrConfidence;
+      if (linkedDoc) {
+        execute("UPDATE documents SET extracted_text = ?, processing_status = 'completed' WHERE id = ?", [
+          extractedText,
+          linkedDoc.id,
+        ]);
+      }
+    }
+
+    const language: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
+    const { summary, findings } = await generateReportSummary(extractedText, r.report_name, {
+      filePath,
+      mimeType,
+      ocrConfidence,
+      language,
+    });
+    execute(
+      "UPDATE medical_reports SET extracted_text = ?, ai_summary = ?, findings = ?, processing_status = 'completed' WHERE id = ?",
+      [extractedText, summary, findings, r.id]
+    );
 
     res.json({
       success: true,
-      data: { aiSummary: summary, findings }
+      data: { aiSummary: summary, findings, extractedText }
     });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to generate summary' });
   }
 });
 
-// Delete report
+// Delete report (and linked document + stored file)
 router.delete('/:id', authenticateToken, (req: Request, res: Response): void => {
   try {
     const report = queryOne('SELECT * FROM medical_reports WHERE id = ? AND patient_id = ?', [req.params.id, req.user!.userId]);
@@ -177,6 +212,13 @@ router.delete('/:id', authenticateToken, (req: Request, res: Response): void => 
       return;
     }
     if (report.document_id) {
+      const linkedDoc = queryOne('SELECT file_name FROM documents WHERE id = ?', [report.document_id]);
+      if (linkedDoc?.file_name) {
+        const filePath = path.resolve(getUploadDir(), path.basename(linkedDoc.file_name));
+        if (fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
+      }
       execute('DELETE FROM documents WHERE id = ?', [report.document_id]);
     }
     execute('DELETE FROM medical_reports WHERE id = ?', [report.id]);
