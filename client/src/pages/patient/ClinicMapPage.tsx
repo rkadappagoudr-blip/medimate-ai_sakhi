@@ -28,6 +28,7 @@ import {
 import { api } from '../../services/api';
 import { Button } from '../../components/ui/Button';
 import { DiscoveryBookingModal } from '../../components/sakhi/SakhiDiscoveryCards';
+import { useSakhi } from '../../contexts/SakhiContext';
 import type {
   DiscoveredClinic,
   DiscoverySearchResult,
@@ -36,6 +37,25 @@ import type {
 } from '../../../../shared/types';
 
 type MapStyleLayer = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
+
+function mapSpecialtyLabel(specialty: string, language: 'en' | 'kn'): string {
+  if (language !== 'kn') return specialty;
+  const labels: Record<string, string> = {
+    'General Physician': 'ಸಾಮಾನ್ಯ ವೈದ್ಯರು',
+    Cardiologist: 'ಹೃದ್ರೋಗ ತಜ್ಞರು',
+    Dermatologist: 'ಚರ್ಮರೋಗ ತಜ್ಞರು',
+    Neurologist: 'ನರವೈದ್ಯರು',
+    'General Surgeon': 'ಸಾಮಾನ್ಯ ಶಸ್ತ್ರಚಿಕಿತ್ಸಕರು',
+    'Orthopedic Specialist': 'ಮೂಳೆ-ಸಂಧಿ ತಜ್ಞರು',
+    Pediatrician: 'ಮಕ್ಕಳ ತಜ್ಞರು',
+    Gynecologist: 'ಸ್ತ್ರೀರೋಗ ತಜ್ಞರು',
+    'ENT Specialist': 'ಕಿವಿ-ಮೂಗು-ಗಂಟಲು ತಜ್ಞರು',
+    Ophthalmologist: 'ಕಣ್ಣಿನ ತಜ್ಞರು',
+    Dentist: 'ದಂತ ವೈದ್ಯರು',
+    Gastroenterologist: 'ಜೀರ್ಣಾಂಗ ತಜ್ಞರು',
+  };
+  return labels[specialty] || specialty;
+}
 
 let googleMapsScriptPromise: Promise<any> | null = null;
 
@@ -82,6 +102,7 @@ function loadGoogleMapsSdk(apiKey: string): Promise<any> {
 
 interface MapNavigationState {
   initialResult?: DiscoverySearchResult | null;
+  initialClinic?: DiscoveredClinic | null;
   initialCoords?: { lat: number; lng: number; accuracy?: number } | null;
   initialLocationLabel?: string;
   initialManualQuery?: string;
@@ -89,12 +110,16 @@ interface MapNavigationState {
   initialSpecialty?: string;
   initialSymptoms?: string;
   initialTravelMode?: TravelMode;
+  initialSelectedClinicId?: string;
+  language?: 'en' | 'kn';
 }
 
 export const ClinicMapPage: React.FC = () => {
   const routerLocation = useLocation();
   const navigate = useNavigate();
+  const { language: sakhiLanguage } = useSakhi();
   const navState = (routerLocation.state || {}) as MapNavigationState;
+  const uiLanguage = navState.language || sakhiLanguage;
 
   const [symptoms, setSymptoms] = useState(navState.initialSymptoms || '');
   const [selectedSpecialty, setSelectedSpecialty] = useState(navState.initialSpecialty || 'all');
@@ -110,6 +135,7 @@ export const ClinicMapPage: React.FC = () => {
   );
   const [manualQuery, setManualQuery] = useState(navState.initialManualQuery || '');
   const [locationSuggestions, setLocationSuggestions] = useState<LocationSuggestion[]>([]);
+  const [locationSuggestionError, setLocationSuggestionError] = useState<string | null>(null);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [travelMode, setTravelMode] = useState<TravelMode>(navState.initialTravelMode || 'driving');
 
@@ -119,9 +145,15 @@ export const ClinicMapPage: React.FC = () => {
     navState.initialResult || null
   );
   const [focusedClinic, setFocusedClinic] = useState<DiscoveredClinic | null>(
-    navState.initialResult?.clinics?.[0] || null
+    navState.initialResult?.clinics?.[0] || navState.initialClinic || null
   );
-  const [bookingClinic, setBookingClinic] = useState<DiscoveredClinic | null>(null);
+  const [bookingClinic, setBookingClinic] = useState<DiscoveredClinic | null>(() =>
+    navState.initialSelectedClinicId
+      ? navState.initialResult?.clinics.find(clinic => clinic.id === navState.initialSelectedClinicId) ||
+        navState.initialClinic ||
+        null
+      : navState.initialClinic || null
+  );
 
   const clientGoogleMapsKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
   const [googleMapsLoaded, setGoogleMapsLoaded] = useState(false);
@@ -151,6 +183,41 @@ export const ClinicMapPage: React.FC = () => {
   const lastSearchedCoordsRef = useRef<{ lat: number; lng: number } | null>(
     navState.initialCoords ? { lat: navState.initialCoords.lat, lng: navState.initialCoords.lng } : null
   );
+
+  useEffect(() => {
+    if (!navState.initialResult) {
+      if (navState.initialClinic) {
+        setFocusedClinic(navState.initialClinic);
+        setBookingClinic(navState.initialClinic);
+        setSelectedSpecialty(navState.initialSpecialty || navState.initialClinic.specialization || 'all');
+      }
+      return;
+    }
+
+    setSymptoms(navState.initialSymptoms || '');
+    setSelectedSpecialty(navState.initialSpecialty || navState.initialResult.specialty);
+    setLocationMode(navState.initialLocationMode || navState.initialResult.location.source);
+    setTrackedCoords(navState.initialCoords || null);
+    setActualLocationLabel(navState.initialLocationLabel || navState.initialResult.location.label);
+    setManualQuery(navState.initialManualQuery || '');
+    setTravelMode(navState.initialTravelMode || navState.initialResult.travelMode);
+    setDiscoveryResult(navState.initialResult);
+    setFocusedClinic(
+      navState.initialResult.clinics.find(clinic => clinic.id === navState.initialSelectedClinicId) ||
+        navState.initialResult.clinics[0] ||
+        null
+    );
+    setBookingClinic(
+      navState.initialSelectedClinicId
+        ? navState.initialResult.clinics.find(clinic => clinic.id === navState.initialSelectedClinicId) ||
+            navState.initialClinic ||
+            null
+        : null
+    );
+    lastSearchedCoordsRef.current = navState.initialCoords
+      ? { lat: navState.initialCoords.lat, lng: navState.initialCoords.lng }
+      : null;
+  }, [routerLocation.key]);
 
   // Load Google Maps JavaScript SDK (v=weekly) when client key is present
   useEffect(() => {
@@ -246,13 +313,20 @@ export const ClinicMapPage: React.FC = () => {
       zoomControl: true,
     });
 
-    const streetLayer = L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-      {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; CARTO',
-        maxZoom: 20,
-      }
-    );
+    const cartoApiKey = (import.meta.env.VITE_CARTO_API_KEY || '').trim();
+    const streetLayer = cartoApiKey
+      ? L.tileLayer(
+          `https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoApiKey)}`,
+          {
+            attribution:
+              '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; CARTO',
+            maxZoom: 20,
+          }
+        )
+      : L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          maxZoom: 19,
+        });
     const satLayer = L.tileLayer(
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
@@ -321,23 +395,37 @@ export const ClinicMapPage: React.FC = () => {
     const trimmed = manualQuery.trim();
     if (locationMode !== 'manual' || trimmed.length < 3) {
       setLocationSuggestions([]);
+      setLocationSuggestionError(null);
       return;
     }
     const t = setTimeout(async () => {
       setIsSuggesting(true);
+      setLocationSuggestionError(null);
       try {
         const res = await api.suggestLocations(trimmed);
         if (res.success && Array.isArray(res.data)) {
           setLocationSuggestions(res.data);
+        } else {
+          setLocationSuggestions([]);
+          setLocationSuggestionError(
+            uiLanguage === 'kn'
+              ? 'ಸ್ಥಳದ ಸಲಹೆಗಳು ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಸ್ಥಳವನ್ನು ಕೈಯಾರೆ ನಮೂದಿಸಿ.'
+              : 'Location suggestions are temporarily unavailable. Enter your location manually.'
+          );
         }
       } catch {
         setLocationSuggestions([]);
+        setLocationSuggestionError(
+          uiLanguage === 'kn'
+            ? 'ಸ್ಥಳದ ಸಲಹೆಗಳನ್ನು ಪಡೆಯಲಾಗಲಿಲ್ಲ. ಸ್ಥಳವನ್ನು ಕೈಯಾರೆ ನಮೂದಿಸಿ.'
+            : 'Could not load location suggestions. Enter your location manually.'
+        );
       } finally {
         setIsSuggesting(false);
       }
     }, 450);
     return () => clearTimeout(t);
-  }, [manualQuery, locationMode]);
+  }, [manualQuery, locationMode, uiLanguage]);
 
   const runMapSearch = useCallback(
     async (opts?: {
@@ -352,11 +440,19 @@ export const ClinicMapPage: React.FC = () => {
       const queryText = (opts?.query ?? manualQuery).trim();
 
       if (source === 'geolocation' && !coords) {
-        setDiscoveryError('Please enable live GPS tracking or switch to Area / PIN search.');
+        setDiscoveryError(
+          uiLanguage === 'kn'
+            ? 'GPS ಸ್ಥಳ ಪಡೆಯಿರಿ ಅಥವಾ ಪ್ರದೇಶ / ಪಿನ್ ಕೋಡ್ ಹುಡುಕಾಟಕ್ಕೆ ಬದಲಿಸಿ.'
+            : 'Please enable live GPS tracking or switch to Area / PIN search.'
+        );
         return;
       }
       if (source === 'manual' && queryText.length < 2) {
-        setDiscoveryError('Enter at least 2 characters for a locality, city, or 6-digit PIN code.');
+        setDiscoveryError(
+          uiLanguage === 'kn'
+            ? 'ಪ್ರದೇಶ, ನಗರ ಅಥವಾ 6 ಅಂಕಿಯ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.'
+            : 'Enter at least 2 characters for a locality, city, or 6-digit PIN code.'
+        );
         return;
       }
 
@@ -375,7 +471,11 @@ export const ClinicMapPage: React.FC = () => {
         });
 
         if (!res.success) {
-          setDiscoveryError(res.error || 'Could not search nearby clinics right now.');
+          setDiscoveryError(
+            uiLanguage === 'kn'
+              ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ಥಳವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+              : res.error || 'Could not search nearby clinics right now.'
+          );
           return;
         }
         if (res.data?.emergency?.isEmergency) {
@@ -390,12 +490,16 @@ export const ClinicMapPage: React.FC = () => {
           setActualLocationLabel(res.data.location.label);
         }
       } catch (err: any) {
-        setDiscoveryError(err?.message || 'Failed to load nearby clinics and hospitals.');
+        setDiscoveryError(
+          uiLanguage === 'kn'
+            ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳು ಮತ್ತು ಆಸ್ಪತ್ರೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'
+            : err?.message || 'Failed to load nearby clinics and hospitals.'
+        );
       } finally {
         setIsDiscovering(false);
       }
     },
-    [locationMode, travelMode, trackedCoords, manualQuery, symptoms, selectedSpecialty]
+    [locationMode, travelMode, trackedCoords, manualQuery, symptoms, selectedSpecialty, uiLanguage]
   );
 
   const stopTracking = useCallback(() => {
@@ -408,7 +512,11 @@ export const ClinicMapPage: React.FC = () => {
 
   const startLiveTracking = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setDiscoveryError('Geolocation is not supported in this browser. Enter an area or PIN manually.');
+      setDiscoveryError(
+        uiLanguage === 'kn'
+          ? 'ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ GPS ಲಭ್ಯವಿಲ್ಲ. ಪ್ರದೇಶ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ಅನ್ನು ಕೈಯಾರೆ ನಮೂದಿಸಿ.'
+          : 'Geolocation is not supported in this browser. Enter an area or PIN manually.'
+      );
       setLocationMode('manual');
       return;
     }
@@ -447,8 +555,12 @@ export const ClinicMapPage: React.FC = () => {
       stopTracking();
       setDiscoveryError(
         err.code === err.PERMISSION_DENIED
-          ? 'Location permission denied. You can search by area, city, or PIN code instead.'
-          : 'Unable to determine your current GPS position.'
+          ? uiLanguage === 'kn'
+            ? 'ಸ್ಥಳ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ಬಳಸಿ ಹುಡುಕಿ.'
+            : 'Location permission denied. You can search by area, city, or PIN code instead.'
+          : uiLanguage === 'kn'
+            ? 'ನಿಮ್ಮ GPS ಸ್ಥಳವನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'
+            : 'Unable to determine your current GPS position.'
       );
       setLocationMode('manual');
     };
@@ -467,7 +579,7 @@ export const ClinicMapPage: React.FC = () => {
       maximumAge: 20000,
       timeout: 15000,
     });
-  }, [runMapSearch, stopTracking]);
+  }, [runMapSearch, stopTracking, uiLanguage]);
 
   // Auto-start GPS if user opened ClinicMapPage directly with no initial search
   useEffect(() => {
@@ -807,14 +919,14 @@ export const ClinicMapPage: React.FC = () => {
               type="button"
               onClick={() => navigate('/patient/consult')}
               className="p-2 rounded-xl bg-surface-50 hover:bg-teal-50 border border-midnight-200 text-midnight-700"
-              title="Back to Consult Doctor"
+              title={uiLanguage === 'kn' ? 'ವೈದ್ಯರ ಸಮಾಲೋಚನೆಗೆ ಹಿಂತಿರುಗಿ' : 'Back to Consult Doctor'}
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
               <div className="flex flex-wrap items-center gap-1.5 mb-1">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E0F2F1] text-[#00796B] border border-[#B2DFDB] text-[11px] font-bold">
-                  <LocateFixed className="w-3 h-3" /> Real-Time Clinic & Hospital Map
+                  <LocateFixed className="w-3 h-3" /> {uiLanguage === 'kn' ? 'ನೈಜ-ಸಮಯದ ಕ್ಲಿನಿಕ್ ಮತ್ತು ಆಸ್ಪತ್ರೆ ನಕ್ಷೆ' : 'Real-Time Clinic & Hospital Map'}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -827,7 +939,7 @@ export const ClinicMapPage: React.FC = () => {
                 </span>
               </div>
               <h1 className="text-xl font-black text-[#26364A] font-display">
-                Find Nearby Clinics & Book Appointment
+                {uiLanguage === 'kn' ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಿ ಮತ್ತು ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಿ' : 'Find Nearby Clinics & Book Appointment'}
               </h1>
             </div>
           </div>
@@ -840,7 +952,7 @@ export const ClinicMapPage: React.FC = () => {
                 locationMode === 'geolocation' ? 'bg-teal-600 text-white' : 'text-midnight-700 hover:bg-white'
               }`}
             >
-              Live GPS
+              {uiLanguage === 'kn' ? 'ಲೈವ್ GPS' : 'Live GPS'}
             </button>
             <button
               type="button"
@@ -852,7 +964,7 @@ export const ClinicMapPage: React.FC = () => {
                 locationMode === 'manual' ? 'bg-teal-600 text-white' : 'text-midnight-700 hover:bg-white'
               }`}
             >
-              Search Area / PIN
+              {uiLanguage === 'kn' ? 'ಪ್ರದೇಶ / ಪಿನ್ ಹುಡುಕಿ' : 'Search Area / PIN'}
             </button>
           </div>
         </div>
@@ -864,7 +976,11 @@ export const ClinicMapPage: React.FC = () => {
               type="text"
               value={symptoms}
               onChange={e => setSymptoms(e.target.value)}
-              placeholder="Symptoms (e.g. fever, skin rash)..."
+              placeholder={
+                uiLanguage === 'kn'
+                  ? 'ಲಕ್ಷಣಗಳು (ಉದಾ: ಜ್ವರ, ಚರ್ಮದ ದದ್ದು)...'
+                  : 'Symptoms (e.g. fever, skin rash)...'
+              }
               className="w-full px-3 py-2 text-xs bg-surface-50 border border-midnight-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>
@@ -875,17 +991,18 @@ export const ClinicMapPage: React.FC = () => {
               onChange={e => setSelectedSpecialty(e.target.value)}
               className="w-full px-3 py-2 text-xs font-semibold bg-white border border-midnight-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
             >
-              <option value="all">Auto / All Specialties</option>
-              <option value="General Physician">General Medicine</option>
-              <option value="Cardiologist">Cardiology</option>
-              <option value="Dermatologist">Dermatology</option>
-              <option value="Dentist">Dentistry</option>
-              <option value="Ophthalmologist">Eye / Ophthalmology</option>
-              <option value="Orthopedic Specialist">Orthopedics</option>
-              <option value="ENT Specialist">ENT</option>
-              <option value="Neurologist">Neurology</option>
-              <option value="Pediatrician">Pediatrics</option>
-              <option value="Gynecologist">Gynecology</option>
+              <option value="all">{uiLanguage === 'kn' ? 'ಸ್ವಯಂಚಾಲಿತ / ಎಲ್ಲಾ ತಜ್ಞರು' : 'Auto / All Specialties'}</option>
+              <option value="General Physician">{uiLanguage === 'kn' ? 'ಸಾಮಾನ್ಯ ವೈದ್ಯರು' : 'General Medicine'}</option>
+              <option value="Cardiologist">{uiLanguage === 'kn' ? 'ಹೃದ್ರೋಗ' : 'Cardiology'}</option>
+              <option value="Dermatologist">{uiLanguage === 'kn' ? 'ಚರ್ಮರೋಗ' : 'Dermatology'}</option>
+              <option value="Dentist">{uiLanguage === 'kn' ? 'ದಂತ ವೈದ್ಯಕೀಯ' : 'Dentistry'}</option>
+              <option value="Ophthalmologist">{uiLanguage === 'kn' ? 'ಕಣ್ಣು / ನೇತ್ರವಿಜ್ಞಾನ' : 'Eye / Ophthalmology'}</option>
+              <option value="Orthopedic Specialist">{uiLanguage === 'kn' ? 'ಮೂಳೆ-ಸಂಧಿ' : 'Orthopedics'}</option>
+              <option value="ENT Specialist">{uiLanguage === 'kn' ? 'ಕಿವಿ-ಮೂಗು-ಗಂಟಲು' : 'ENT'}</option>
+              <option value="Neurologist">{uiLanguage === 'kn' ? 'ನರವಿಜ್ಞಾನ' : 'Neurology'}</option>
+              <option value="General Surgeon">{uiLanguage === 'kn' ? 'ಸಾಮಾನ್ಯ ಶಸ್ತ್ರಚಿಕಿತ್ಸಕ' : 'General Surgeon'}</option>
+              <option value="Pediatrician">{uiLanguage === 'kn' ? 'ಮಕ್ಕಳ ವೈದ್ಯಕೀಯ' : 'Pediatrics'}</option>
+              <option value="Gynecologist">{uiLanguage === 'kn' ? 'ಸ್ತ್ರೀರೋಗ' : 'Gynecology'}</option>
             </select>
           </div>
 
@@ -902,7 +1019,7 @@ export const ClinicMapPage: React.FC = () => {
                     {actualLocationLabel ||
                       (trackedCoords
                         ? `${trackedCoords.lat.toFixed(4)}, ${trackedCoords.lng.toFixed(4)}`
-                        : 'GPS ready')}
+                        : uiLanguage === 'kn' ? 'GPS ಸಿದ್ಧವಾಗಿದೆ' : 'GPS ready')}
                   </span>
                 </div>
                 <button
@@ -910,7 +1027,9 @@ export const ClinicMapPage: React.FC = () => {
                   onClick={startLiveTracking}
                   className="text-[11px] font-bold text-teal-700 hover:underline shrink-0"
                 >
-                  {isTrackingLocation ? 'Refresh' : 'Track GPS'}
+                  {isTrackingLocation
+                    ? uiLanguage === 'kn' ? 'ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ' : 'Refresh'
+                    : uiLanguage === 'kn' ? 'GPS ಸ್ಥಳ ಪಡೆಯಿರಿ' : 'Track GPS'}
                 </button>
               </div>
             ) : (
@@ -928,21 +1047,21 @@ export const ClinicMapPage: React.FC = () => {
                     type="text"
                     value={manualQuery}
                     onChange={e => setManualQuery(e.target.value)}
-                    placeholder="Area, city, or PIN code..."
+                    placeholder={uiLanguage === 'kn' ? 'ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್...' : 'Area, city, or PIN code...'}
                     className="w-full pl-8 pr-2 py-2 text-xs bg-surface-50 border border-midnight-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
                 <Button type="submit" size="sm" variant="primary" isLoading={isDiscovering}>
-                  Search
+                  {uiLanguage === 'kn' ? 'ಹುಡುಕಿ' : 'Search'}
                 </Button>
               </form>
             )}
 
-            {locationMode === 'manual' && (isSuggesting || locationSuggestions.length > 0) && (
+            {locationMode === 'manual' && (isSuggesting || locationSuggestions.length > 0 || locationSuggestionError) && (
               <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-midnight-200 rounded-xl shadow-lg divide-y divide-midnight-100 max-h-48 overflow-y-auto">
                 {isSuggesting && (
                   <div className="px-3 py-2 text-xs text-midnight-500 flex items-center gap-1.5">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Finding places...
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> {uiLanguage === 'kn' ? 'ಸ್ಥಳಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...' : 'Finding places...'}
                   </div>
                 )}
                 {locationSuggestions.map((s, idx) => (
@@ -960,6 +1079,9 @@ export const ClinicMapPage: React.FC = () => {
                     <span>{s.label}</span>
                   </button>
                 ))}
+                {locationSuggestionError && (
+                  <p className="px-3 py-2 text-xs text-amber-800" role="status">{locationSuggestionError}</p>
+                )}
               </div>
             )}
           </div>
@@ -967,9 +1089,9 @@ export const ClinicMapPage: React.FC = () => {
           <div className="lg:col-span-3 flex items-center justify-end gap-1.5">
             {(
               [
-                { id: 'driving', icon: Car, label: 'Car' },
-                { id: 'two_wheeler', icon: Bike, label: 'Bike' },
-                { id: 'walking', icon: Footprints, label: 'Walk' },
+                { id: 'driving', icon: Car, label: uiLanguage === 'kn' ? 'ಕಾರು' : 'Car' },
+                { id: 'two_wheeler', icon: Bike, label: uiLanguage === 'kn' ? 'ದ್ವಿಚಕ್ರ' : 'Bike' },
+                { id: 'walking', icon: Footprints, label: uiLanguage === 'kn' ? 'ನಡಿಗೆ' : 'Walk' },
               ] as const
             ).map(m => {
               const Icon = m.icon;
@@ -998,7 +1120,7 @@ export const ClinicMapPage: React.FC = () => {
               onClick={() => runMapSearch()}
               icon={<Search className="w-3.5 h-3.5" />}
             >
-              Find
+              {uiLanguage === 'kn' ? 'ಹುಡುಕಿ' : 'Find'}
             </Button>
           </div>
         </div>
@@ -1007,8 +1129,8 @@ export const ClinicMapPage: React.FC = () => {
           <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-[#0D47A1] text-xs flex items-start gap-2">
             <KeyRound className="w-4 h-4 text-[#1A73E8] shrink-0 mt-0.5" />
             <div>
-              <span className="font-bold">Map Provider Notice: </span>
-              <span>{googleMapsError}</span>
+              <span className="font-bold">{uiLanguage === 'kn' ? 'ನಕ್ಷೆ ಸೇವೆ ಸೂಚನೆ: ' : 'Map Provider Notice: '}</span>
+              <span>{uiLanguage === 'kn' ? 'Google Maps ಲಭ್ಯವಿಲ್ಲ; OpenStreetMap ಪರ್ಯಾಯವಾಗಿ ಬಳಸಲಾಗುತ್ತಿದೆ.' : googleMapsError}</span>
             </div>
           </div>
         )}
@@ -1041,13 +1163,13 @@ export const ClinicMapPage: React.FC = () => {
               <Building2 className="w-4 h-4 text-teal-600" />
               <span>
                 {discoveryResult
-                  ? `${discoveryResult.clinics.length} ${discoveryResult.specialty} Options`
-                  : 'Nearby Clinics & Hospitals'}
+                  ? `${discoveryResult.clinics.length} ${mapSpecialtyLabel(discoveryResult.specialty, uiLanguage)} ${uiLanguage === 'kn' ? 'ಆಯ್ಕೆಗಳು' : 'Options'}`
+                    : uiLanguage === 'kn' ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳು ಮತ್ತು ಆಸ್ಪತ್ರೆಗಳು' : 'Nearby Clinics & Hospitals'}
               </span>
             </div>
             {discoveryResult?.expandedSearch && discoveryResult.searchRadiusKm && (
               <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
-                Extended {discoveryResult.searchRadiusKm} km
+                {uiLanguage === 'kn' ? `${discoveryResult.searchRadiusKm} ಕಿ.ಮೀ.ವರೆಗೆ ವಿಸ್ತರಿಸಲಾಗಿದೆ` : `Extended ${discoveryResult.searchRadiusKm} km`}
               </span>
             )}
           </div>
@@ -1056,13 +1178,13 @@ export const ClinicMapPage: React.FC = () => {
             {isDiscovering && !discoveryResult ? (
               <div className="py-16 text-center text-xs text-midnight-500 space-y-2">
                 <Loader2 className="w-6 h-6 animate-spin text-teal-600 mx-auto" />
-                <p>Searching nearby clinics, hospitals, and live routes...</p>
+                <p>{uiLanguage === 'kn' ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳು, ಆಸ್ಪತ್ರೆಗಳು ಮತ್ತು ಪ್ರಯಾಣದ ದಾರಿಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...' : 'Searching nearby clinics, hospitals, and live routes...'}</p>
               </div>
             ) : !discoveryResult || discoveryResult.clinics.length === 0 ? (
               <div className="py-12 px-4 text-center text-xs text-midnight-500 space-y-2">
                 <MapPin className="w-8 h-8 text-midnight-300 mx-auto" />
-                <p className="font-semibold text-midnight-700">No clinics loaded yet</p>
-                <p>Tap Track GPS or enter your locality / PIN code above to view clinics on the live map.</p>
+                <p className="font-semibold text-midnight-700">{uiLanguage === 'kn' ? 'ಇನ್ನೂ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಪಡೆಯಲಾಗಿಲ್ಲ' : 'No clinics loaded yet'}</p>
+                <p>{uiLanguage === 'kn' ? 'GPS ಸ್ಥಳ ಪಡೆಯಿರಿ ಅಥವಾ ಮೇಲಿನ ಸ್ಥಳದ ಬಾಕ್ಸಿನಲ್ಲಿ ಪ್ರದೇಶ / ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.' : 'Tap Track GPS or enter your locality / PIN code above to view clinics on the live map.'}</p>
               </div>
             ) : (
               discoveryResult.clinics.map((clinic, idx) => {
@@ -1092,7 +1214,7 @@ export const ClinicMapPage: React.FC = () => {
                           <p className="text-[11px] font-semibold text-teal-700 flex items-center gap-1.5 flex-wrap">
                             <span>
                               {clinic.doctorName ? `${clinic.doctorName} • ` : ''}
-                              {clinic.specialization}
+                              {mapSpecialtyLabel(clinic.specialization, uiLanguage)}
                             </span>
                             {typeof clinic.rating === 'number' && (
                               <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
@@ -1114,10 +1236,10 @@ export const ClinicMapPage: React.FC = () => {
                         }`}
                       >
                         {clinic.clinicOpenStatus === 'open'
-                          ? 'Open'
+                          ? uiLanguage === 'kn' ? 'ತೆರೆದಿದೆ' : 'Open'
                           : clinic.clinicOpenStatus === 'closed'
-                          ? 'Closed'
-                          : 'Hours Unverified'}
+                          ? uiLanguage === 'kn' ? 'ಮುಚ್ಚಿದೆ' : 'Closed'
+                          : uiLanguage === 'kn' ? 'ಸಮಯ ಪರಿಶೀಲಿಸಿಲ್ಲ' : 'Hours Unverified'}
                       </span>
                     </div>
 
@@ -1133,11 +1255,11 @@ export const ClinicMapPage: React.FC = () => {
                         </span>
                       )}
                       <span className="px-2 py-0.5 rounded-lg bg-surface-50 border border-midnight-100">
-                        {clinic.feeDisplay}
+                        {uiLanguage === 'kn' && clinic.feeStatus !== 'verified' ? 'ಶುಲ್ಕದ ಮಾಹಿತಿ ಲಭ್ಯವಿಲ್ಲ' : clinic.feeDisplay}
                       </span>
                       {clinic.nextAvailableSlot && (
                         <span className="px-2 py-0.5 rounded-lg bg-ocean-50 text-ocean-800 border border-ocean-200 inline-flex items-center gap-1">
-                          <Clock className="w-3 h-3" /> Next: {clinic.nextAvailableSlot}
+                          <Clock className="w-3 h-3" /> {uiLanguage === 'kn' ? 'ಮುಂದಿನದು:' : 'Next:'} {clinic.nextAvailableSlot}
                         </span>
                       )}
                     </div>
@@ -1156,7 +1278,9 @@ export const ClinicMapPage: React.FC = () => {
                         }`}
                       >
                         <Calendar className="w-3.5 h-3.5" />
-                        {isLive ? 'Take Appointment Details' : 'View & Apply'}
+                        {isLive
+                          ? uiLanguage === 'kn' ? 'ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಿ' : 'Book Appointment'
+                          : uiLanguage === 'kn' ? 'ಸಂಪರ್ಕ ವಿವರ ನೋಡಿ' : 'Contact & Book'}
                       </button>
                       <a
                         href={clinic.directionsUrl}
@@ -1164,10 +1288,10 @@ export const ClinicMapPage: React.FC = () => {
                         rel="noopener noreferrer"
                         onClick={e => e.stopPropagation()}
                         className="px-3 py-2 rounded-xl border border-midnight-200 hover:bg-surface-50 text-xs font-semibold text-midnight-800 inline-flex items-center gap-1"
-                        title="Open Google Maps Directions"
+                        title={uiLanguage === 'kn' ? 'ದಾರಿ ತೆರೆಯಿರಿ' : 'Open directions'}
                       >
                         <Navigation className="w-3.5 h-3.5 text-ocean-600" />
-                        Route
+                        {uiLanguage === 'kn' ? 'ದಾರಿ' : 'Route'}
                       </a>
                     </div>
                   </div>
@@ -1198,7 +1322,7 @@ export const ClinicMapPage: React.FC = () => {
                     mapStyle === layerId ? 'bg-[#1A73E8] text-white' : 'text-midnight-700 hover:bg-slate-100'
                   }`}
                 >
-                  {layerId === 'roadmap' ? 'Map' : layerId}
+                  {layerId === 'roadmap' ? (uiLanguage === 'kn' ? 'ನಕ್ಷೆ' : 'Map') : layerId}
                 </button>
               ))}
             </div>
@@ -1214,7 +1338,7 @@ export const ClinicMapPage: React.FC = () => {
                 }`}
               >
                 <Activity className="w-3.5 h-3.5" />
-                Traffic
+                {uiLanguage === 'kn' ? 'ಸಂಚಾರ' : 'Traffic'}
               </button>
             )}
           </div>
@@ -1227,17 +1351,17 @@ export const ClinicMapPage: React.FC = () => {
               className="px-3 py-2 rounded-xl bg-white/95 backdrop-blur-sm border border-midnight-200 shadow-md text-xs font-bold text-midnight-900 hover:bg-teal-50 inline-flex items-center gap-1.5"
             >
               <Crosshair className="w-4 h-4 text-[#1976D2]" />
-              Center on Location
+              {uiLanguage === 'kn' ? 'ನನ್ನ ಸ್ಥಳಕ್ಕೆ ಕೇಂದ್ರೀಕರಿಸಿ' : 'Center on Location'}
             </button>
             <div className="px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur-sm border border-midnight-200 shadow-sm text-[10px] font-semibold text-midnight-700 space-y-0.5">
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#1976D2] inline-block" /> Your Location
+                <span className="w-2.5 h-2.5 rounded-full bg-[#1976D2] inline-block" /> {uiLanguage === 'kn' ? 'ನಿಮ್ಮ ಸ್ಥಳ' : 'Your Location'}
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#0D9488] inline-block" /> MediMate Live Booking
+                <span className="w-2.5 h-2.5 rounded-full bg-[#0D9488] inline-block" /> {uiLanguage === 'kn' ? 'MediMate ನೇರ ಬುಕ್ಕಿಂಗ್' : 'MediMate Live Booking'}
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#1565C0] inline-block" /> External Clinic / Hospital
+                <span className="w-2.5 h-2.5 rounded-full bg-[#1565C0] inline-block" /> {uiLanguage === 'kn' ? 'ಬಾಹ್ಯ ಕ್ಲಿನಿಕ್ / ಆಸ್ಪತ್ರೆ' : 'External Clinic / Hospital'}
               </div>
             </div>
           </div>
@@ -1259,7 +1383,7 @@ export const ClinicMapPage: React.FC = () => {
                   )}
                   {focusedClinic.bookingMode === 'medimate_live' && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 text-[10px] font-bold border border-teal-200 shrink-0">
-                      <CheckCircle2 className="w-3 h-3" /> Instant Booking
+                      <CheckCircle2 className="w-3 h-3" /> {uiLanguage === 'kn' ? 'MediMate ಮೂಲಕ ಬುಕ್ ಮಾಡಿ' : 'MediMate Live Booking'}
                     </span>
                   )}
                 </div>
@@ -1268,10 +1392,10 @@ export const ClinicMapPage: React.FC = () => {
                 </p>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-midnight-700">
                   {focusedClinic.distanceKm !== null && (
-                    <span>{focusedClinic.distanceKm} km (~{focusedClinic.durationMinutes} min)</span>
+                    <span>{focusedClinic.distanceKm} {uiLanguage === 'kn' ? 'ಕಿ.ಮೀ.' : 'km'} (~{focusedClinic.durationMinutes} {uiLanguage === 'kn' ? 'ನಿಮಿಷ' : 'min'})</span>
                   )}
                   <span>•</span>
-                  <span>{focusedClinic.feeDisplay}</span>
+                  <span>{uiLanguage === 'kn' && focusedClinic.feeStatus !== 'verified' ? 'ಶುಲ್ಕದ ಮಾಹಿತಿ ಲಭ್ಯವಿಲ್ಲ' : focusedClinic.feeDisplay}</span>
                   {focusedClinic.phone && (
                     <>
                       <span>•</span>
@@ -1291,7 +1415,7 @@ export const ClinicMapPage: React.FC = () => {
                   className="px-3 py-2 rounded-xl border border-midnight-200 bg-white hover:bg-surface-50 text-xs font-bold text-midnight-800 inline-flex items-center gap-1"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-ocean-600" />
-                  Directions
+                  {uiLanguage === 'kn' ? 'ದಾರಿ' : 'Directions'}
                 </a>
                 <Button
                   size="sm"
@@ -1299,7 +1423,7 @@ export const ClinicMapPage: React.FC = () => {
                   onClick={() => setBookingClinic(focusedClinic)}
                   icon={<Calendar className="w-3.5 h-3.5" />}
                 >
-                  Book Appointment
+                  {uiLanguage === 'kn' ? 'ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಿ' : 'Book Appointment'}
                 </Button>
               </div>
             </div>
@@ -1311,6 +1435,7 @@ export const ClinicMapPage: React.FC = () => {
       <DiscoveryBookingModal
         clinic={bookingClinic}
         defaultSymptoms={symptoms}
+        language={navState.language || sakhiLanguage}
         onClose={() => setBookingClinic(null)}
         onBookingConfirmed={() => {
           window.dispatchEvent(new Event('medimate:notifications-refresh'));

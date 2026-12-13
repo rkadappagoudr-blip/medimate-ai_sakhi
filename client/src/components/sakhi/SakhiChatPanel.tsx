@@ -42,6 +42,7 @@ import { useAccessibility } from '../../contexts/AccessibilityContext';
 import { useSakhi } from '../../contexts/SakhiContext';
 import { api } from '../../services/api';
 import { isNativeAndroidHost, requestAppNotificationPermission } from '../../services/platformActions';
+import { SakhiFormattedText } from './SakhiFormattedText';
 import {
   LocationAcquisitionCard,
   ClinicComparisonView,
@@ -911,7 +912,9 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
                       )}
                     </div>
                   )}
-                  <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                  <div className="whitespace-pre-wrap leading-relaxed">
+                    {msg.sender === 'sakhi' ? <SakhiFormattedText text={msg.text} /> : msg.text}
+                  </div>
                   <div className="flex items-center justify-between gap-2 mt-1">
                     {msg.isError && msg.retryText ? (
                       <button
@@ -1171,26 +1174,37 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
               </div>
             )}
 
-            {/* Verified Booking Confirmation Card */}
+            {/* Verified Booking Request Card */}
             {confirmedBooking && (
               <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 space-y-2 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-emerald-900 flex items-center gap-1.5">
                     <Check className="w-4 h-4 text-emerald-600" />
-                    Appointment Verified & Booked
+                    {language === 'kn' ? 'ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ವಿನಂತಿ ಸಲ್ಲಿಸಲಾಗಿದೆ' : 'Appointment request submitted'}
                   </span>
                   <button
                     type="button"
                     onClick={clearBookingConfirmation}
                     className="text-[10px] font-semibold text-emerald-800 hover:underline"
                   >
-                    Dismiss
+                    {language === 'kn' ? 'ಮುಚ್ಚಿ' : 'Dismiss'}
                   </button>
                 </div>
-                <p className="text-emerald-950 font-medium">{confirmedBooking.message}</p>
+                <p className="text-emerald-950 font-medium">
+                  {language === 'kn'
+                    ? `${confirmedBooking.clinicName || 'ಆಯ್ಕೆ ಮಾಡಿದ ಕ್ಲಿನಿಕ್'} ನಲ್ಲಿ ${confirmedBooking.date} ರಂದು ${confirmedBooking.timeSlot} ಸಮಯಕ್ಕೆ ವಿನಂತಿ ಸಲ್ಲಿಸಲಾಗಿದೆ. ವೈದ್ಯರ ದೃಢೀಕರಣಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದೆ.`
+                    : `${confirmedBooking.message} The request is pending doctor confirmation.`}
+                </p>
+                {confirmedBooking.appointmentId && (
+                  <div className="bg-white border border-emerald-200 rounded-xl px-2.5 py-1.5 font-mono text-[11px] text-midnight-950">
+                    {language === 'kn' ? 'ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಐಡಿ: ' : 'Appointment ID: '}
+                    <strong>{confirmedBooking.appointmentId}</strong>
+                  </div>
+                )}
                 {confirmedBooking.bookingReference && (
                   <div className="bg-white border border-emerald-200 rounded-xl px-2.5 py-1.5 font-mono text-[11px] text-midnight-950">
-                    Ref: <strong>{confirmedBooking.bookingReference}</strong>
+                    {language === 'kn' ? 'ಉಲ್ಲೇಖ ಸಂಖ್ಯೆ: ' : 'Reference: '}
+                    <strong>{confirmedBooking.bookingReference}</strong>
                   </div>
                 )}
               </div>
@@ -1201,6 +1215,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
               <LocationAcquisitionCard
                 specialty={locationPromptMeta?.specialty || discoveryResult?.specialty}
                 symptoms={locationPromptMeta?.symptoms}
+                language={language}
                 isLoading={isDiscoveryLoading}
                 error={discoveryError}
                 onUseGeolocation={async (mode) => {
@@ -1222,6 +1237,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
             {discoveryResult && !showLocationPrompt && !isChangingLocation && (
               <ClinicComparisonView
                 result={discoveryResult}
+                language={language}
                 isLoading={isDiscoveryLoading}
                 onChangeTravelMode={changeDiscoveryTravelMode}
                 onSelectBooking={openBookingForClinic}
@@ -1646,6 +1662,7 @@ export const SakhiChatPanel: React.FC<SakhiChatPanelProps> = ({
       <DiscoveryBookingModal
         clinic={selectedBookingClinic}
         defaultSymptoms={locationPromptMeta?.symptoms}
+        language={language}
         onClose={closeBookingModal}
       />
     </div>

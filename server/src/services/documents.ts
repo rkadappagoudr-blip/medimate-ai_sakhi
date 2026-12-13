@@ -225,15 +225,15 @@ export async function processDocument(documentId: string): Promise<void> {
     if (report) {
       execute("UPDATE medical_reports SET processing_status = 'processing' WHERE id = ?", [report.id]);
 
-      const { summary, findings } = await generateReportSummary(extractedText, report.report_name, {
+      const { summaryEn, summaryKn, findings } = await generateReportSummary(extractedText, report.report_name, {
         filePath,
         mimeType: doc.mime_type,
         ocrConfidence,
       });
 
       execute(
-        "UPDATE medical_reports SET extracted_text = ?, ai_summary = ?, findings = ?, processing_status = 'completed' WHERE id = ?",
-        [extractedText, summary, findings, report.id]
+        "UPDATE medical_reports SET extracted_text = ?, ai_summary = ?, ai_summary_kn = ?, findings = ?, processing_status = 'completed' WHERE id = ?",
+        [extractedText, summaryEn, summaryKn, findings, report.id]
       );
 
       // Create real database notification when report analysis completes

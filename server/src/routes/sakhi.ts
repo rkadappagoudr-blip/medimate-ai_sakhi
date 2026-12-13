@@ -25,6 +25,7 @@ import {
   getAuditLogsForUser,
 } from '../services/agent/auditAndMemoryService.js';
 import { transcribeAudioWithGemini } from '../services/speech.js';
+import { normalizeKannadaMedicalInput, resolveSakhiLanguage } from '../services/domainGuard.js';
 import { queryOne, execute } from '../db/helpers.js';
 import { getUploadDir } from '../config/env.js';
 
@@ -90,7 +91,7 @@ function canAccessPatientRecord(requestUserId: string, requestRole: string, targ
 
 // Chat with Sakhi AI (Accessible with or without active login session; authenticated unlocks report lookup)
 router.post('/chat', authenticateOptional, async (req: Request, res: Response): Promise<void> => {
-  const reqLang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
+  let reqLang: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
   try {
     const { message, language, context } = req.body;
     if (!message || typeof message !== 'string' || !message.trim()) {
@@ -138,6 +139,8 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
         reportDate: report.report_date,
         extractedText: report.extracted_text || linkedDoc?.extracted_text || '',
         aiSummary: report.ai_summary || '',
+        aiSummaryEn: report.ai_summary || '',
+        aiSummaryKn: report.ai_summary_kn || '',
         findings: report.findings || '',
         inlineFilePath,
         inlineMimeType: linkedDoc?.mime_type,
@@ -181,24 +184,31 @@ router.post('/chat', authenticateOptional, async (req: Request, res: Response): 
       'stroke',
       'unconscious',
     ];
+    const normalizedMessage = normalizeKannadaMedicalInput(message);
     const hasEmergency =
-      urgentKeywords.some(kw => message.toLowerCase().includes(kw)) ||
+      urgentKeywords.some(kw => normalizedMessage.includes(kw)) ||
       /ಎದೆ\s*ನೋವು|ಉಸಿರಾಟದ\s*ತೊಂದರೆ|ಉಸಿರಾಡಲು\s*ಕಷ್ಟ|ತೀವ್ರ\s*ರಕ್ತಸ್ರಾವ|ಪ್ರಜ್ಞೆ\s*ತಪ್ಪ/.test(message) ||
       /\b(ede\s*novu|usirata|prajne\s*tapp)\b/i.test(message);
 
-    // Hydrate persisted session context strictly partitioned by active chat language (en vs kn)
-    let chatLanguage: 'en' | 'kn' = 'en';
-    if (language === 'kn' || language === 'en') {
-      chatLanguage = language;
-    } else if (req.user?.userId && context?.sessionId) {
+    // Keep a session/history language as the fallback, while allowing clear input to determine the reply language.
+    let fallbackLanguage: 'en' | 'kn' = language === 'kn' || language === 'en' ? language : reqLang;
+    if (req.user?.userId && context?.sessionId) {
       const existingRow = queryOne(
         'SELECT language FROM sakhi_sessions WHERE id = ? AND user_id = ?',
         [context.sessionId, req.user.userId]
       );
-      if (existingRow?.language === 'kn') {
-        chatLanguage = 'kn';
+      if (existingRow?.language === 'kn' || existingRow?.language === 'en') {
+        fallbackLanguage = existingRow.language;
       }
     }
+    const previousSakhiMessage = Array.isArray(context?.history)
+      ? [...context.history].reverse().find((item: any) => item?.sender === 'sakhi' && typeof item.text === 'string')
+      : undefined;
+    if (previousSakhiMessage) {
+      fallbackLanguage = resolveSakhiLanguage(previousSakhiMessage.text, fallbackLanguage);
+    }
+    const chatLanguage = resolveSakhiLanguage(message, fallbackLanguage);
+    reqLang = chatLanguage;
 
     const persistedSession = req.user?.userId
       ? loadOrCreateSakhiSession(req.user.userId, context?.sessionId, chatLanguage, true)
@@ -442,7 +452,7 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
       [extractedText, documentId]
     );
 
-    const { summary, findings } = await generateReportSummary(extractedText, originalName, {
+    const { summary, summaryEn, summaryKn, findings } = await generateReportSummary(extractedText, originalName, {
       filePath,
       mimeType: req.file.mimetype,
       ocrConfidence,
@@ -452,9 +462,9 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
     execute(
       `INSERT INTO medical_reports (
          id, patient_id, document_id, report_name, category, report_date,
-         extracted_text, ai_summary, findings, processing_status
-       ) VALUES (?, ?, ?, ?, 'lab_report', date('now'), ?, ?, ?, 'completed')`,
-      [reportId, userId, documentId, originalName, extractedText, summary, findings]
+         extracted_text, ai_summary, ai_summary_kn, findings, processing_status
+       ) VALUES (?, ?, ?, ?, 'lab_report', date('now'), ?, ?, ?, ?, 'completed')`,
+      [reportId, userId, documentId, originalName, extractedText, summaryEn, summaryKn, findings]
     );
 
     const reportContext: SakhiReportContext = {
@@ -464,6 +474,8 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
       reportDate: new Date().toISOString().split('T')[0],
       extractedText,
       aiSummary: summary,
+      aiSummaryEn: summaryEn,
+      aiSummaryKn: summaryKn,
       findings,
       inlineFilePath: filePath,
       inlineMimeType: req.file.mimetype,
@@ -520,8 +532,14 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
     } else {
       replyText =
         lang === 'kn'
-          ? `📄 **ಅಪ್‌ಲೋಡ್ ವಿಶ್ಲೇಷಣೆ: ${originalName}**\n\n**ಸರಳ ವಿವರಣೆ:**\n${summary}\n\n**ಪ್ರಮುಖ ಅಂಶಗಳು:**\n${findings}\n\n*ಈ ಫೈಲ್ ಬಗ್ಗೆ ನೀವು ಕನ್ನಡ ಅಥವಾ ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ ಇನ್ನಷ್ಟು ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು.*`
-          : `📄 **Analysis of ${originalName}**\n\n**Summary:**\n${summary}\n\n**Key Extracted Findings:**\n${findings}\n\n*You can ask follow-up questions about this file anytime.*`;
+          ? `📄 ಅಪ್‌ಲೋಡ್ ವಿಶ್ಲೇಷಣೆ: ${originalName}\n\nಸರಳ ವಿವರಣೆ (ಕನ್ನಡ):\n${summaryKn}\n\nSimple Explanation (English):\n${summaryEn}\n\nಪ್ರಮುಖ ಅಂಶಗಳು:\n${findings}\n\nಈ ಫೈಲ್ ಬಗ್ಗೆ ಕನ್ನಡ ಅಥವಾ ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ ಇನ್ನಷ್ಟು ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು.`
+          : `📄 Report analysis: ${originalName}\n\nSimple Explanation (English):\n${summaryEn}\n\nಸರಳ ವಿವರಣೆ (ಕನ್ನಡ):\n${summaryKn}\n\nKey Extracted Findings:\n${findings}\n\nYou can ask follow-up questions about this file anytime.`;
+    }
+    if (customPrompt) {
+      replyText +=
+        lang === 'kn'
+          ? `\n\nವರದಿ ಸಾರಾಂಶಗಳು:\n\nEnglish:\n${summaryEn}\n\nಕನ್ನಡ:\n${summaryKn}`
+          : `\n\nReport summaries:\n\nEnglish:\n${summaryEn}\n\nಕನ್ನಡ:\n${summaryKn}`;
     }
 
     const attachmentMeta = {
@@ -564,6 +582,8 @@ router.post('/upload', authenticateToken, uploadSingle, async (req: Request, res
           reportDate: reportContext.reportDate,
           extractedText,
           aiSummary: summary,
+          aiSummaryEn: summaryEn,
+          aiSummaryKn: summaryKn,
           findings,
         },
         actions,

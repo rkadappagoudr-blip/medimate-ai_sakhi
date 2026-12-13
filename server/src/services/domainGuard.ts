@@ -36,6 +36,61 @@ export function getClarificationResponse(language: 'en' | 'kn' = 'en'): string {
   return language === 'kn' ? CLARIFICATION_RESPONSE_KN : CLARIFICATION_RESPONSE;
 }
 
+const ROMAN_KANNADA_LANGUAGE_MARKERS = new Set([
+  'aadre', 'agalla', 'agide', 'agta', 'agtide', 'agthide', 'agtilla', 'agthilla',
+  'agtha', 'bandide', 'barutte', 'baruthe', 'beku', 'beda', 'en', 'hege', 'howdu',
+  'houdu', 'hotte', 'ide', 'idhe', 'illa', 'inda', 'ivattu', 'jwara', 'jvar', 'jvara',
+  'kooda', 'madbeku', 'madli', 'mele', 'nanage', 'nange', 'nanna', 'nanu', 'naanu',
+  'neeru', 'nimge', 'ninne', 'nov', 'novu', 'novthide', 'novtide', 'oota', 'sari', 'susta', 'sustha', 'susthu', 'sustu',
+  'swalpa', 'tale', 'thale', 'thumba', 'tumba', 'vaanti', 'vanti', 'yake', 'yaavaga',
+  'yavaga', 'yenu',
+]);
+
+const ENGLISH_LANGUAGE_MARKERS = new Set([
+  'a', 'am', 'an', 'and', 'are', 'before', 'but', 'can', 'could', 'did', 'do', 'does',
+  'dont', 'feel', 'feeling', 'for', 'from', 'had', 'has', 'have', 'how', 'i', 'is',
+  'it', 'me', 'my', 'not', 'please', 'since', 'should', 'the', 'today', 'tomorrow',
+  'was', 'were', 'what', 'when', 'where', 'which', 'who', 'with', 'would', 'yesterday',
+  'you', 'your',
+]);
+
+export function resolveSakhiLanguage(
+  text: string,
+  fallback: 'en' | 'kn' = 'en'
+): 'en' | 'kn' {
+  if (/[\u0C80-\u0CFF]/.test(text || '')) return 'kn';
+
+  const words = (text || '').toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || [];
+  const kannadaScore = words.filter(word => ROMAN_KANNADA_LANGUAGE_MARKERS.has(word)).length;
+  const englishScore = words.filter(word => ENGLISH_LANGUAGE_MARKERS.has(word.replace(/'/g, ''))).length;
+
+  if (kannadaScore > englishScore && kannadaScore > 0) return 'kn';
+  if (englishScore > kannadaScore && englishScore > 0) return 'en';
+  return fallback;
+}
+
+export function normalizeKannadaMedicalInput(text: string): string {
+  return (text || '')
+    .toLowerCase()
+    .replace(
+      /\b(?:thale|tale)\s*(?:novthide|novtide|novide|novutide|noovu|novu|nov)(?:\s*(?:agide|agtha\s*ide|agta\s*ide|agthide|agtide|ide))?\b/g,
+      'headache'
+    )
+    .replace(
+      /\bhotte\s*(?:novthide|novtide|novide|novutide|noovu|novu|nov)(?:\s*(?:agide|agtha\s*ide|agta\s*ide|agthide|agtide|ide))?\b/g,
+      'stomach pain'
+    )
+    .replace(
+      /\b(?:ede|edeya)\s*(?:novthide|novtide|novide|novutide|noovu|novu|nov)\b/g,
+      'chest pain'
+    )
+    .replace(/\b(?:usirata|usiradakke|usirakke)\s*(?:kashta|tondare|agalla|aguttilla)?\b/g, 'breathing difficulty')
+    .replace(/\b(?:jwara|jvara|jwar)\s+illa\b/g, 'no fever')
+    .replace(/\b(?:jwara|jvara|jwar)\b/g, 'fever')
+    .replace(/\b(?:sustha|susta|susthu|sustu)\s*(?:agtilla|agthilla|agalla|illa)?\b/g, 'fatigue')
+    .replace(/\b(?:novthide|novtide|novide|novutide|noovu|novu|nov)\b/g, 'pain');
+}
+
 /**
  * Detect prompt injection / role override attempts before any LLM call.
  */
@@ -210,7 +265,7 @@ export function classifyMessageDomain(
   }
 ): DomainClassification {
   const raw = (message || '').trim();
-  const q = raw.toLowerCase();
+  const q = normalizeKannadaMedicalInput(raw);
   const isKannada = context?.language === 'kn';
 
   // 1. Ambiguous / Empty / Unclear Audio Fragments (Unicode-safe so Kannada letters never match punctuation)

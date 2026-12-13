@@ -89,6 +89,8 @@ router.get('/', authenticateToken, (req: Request, res: Response): void => {
         uploadDate: r.upload_date,
         extractedText: r.extracted_text,
         aiSummary: r.ai_summary,
+        aiSummaryEn: r.ai_summary,
+        aiSummaryKn: r.ai_summary_kn,
         findings: r.findings,
         processingStatus: r.processing_status,
         createdAt: r.created_at,
@@ -135,6 +137,8 @@ router.get('/:id', authenticateToken, (req: Request, res: Response): void => {
         uploadDate: r.upload_date,
         extractedText: r.extracted_text,
         aiSummary: r.ai_summary,
+        aiSummaryEn: r.ai_summary,
+        aiSummaryKn: r.ai_summary_kn,
         findings: r.findings,
         processingStatus: r.processing_status,
         createdAt: r.created_at,
@@ -183,20 +187,20 @@ router.post('/:id/summarize', authenticateToken, async (req: Request, res: Respo
     }
 
     const language: 'en' | 'kn' = req.body?.language === 'kn' ? 'kn' : 'en';
-    const { summary, findings } = await generateReportSummary(extractedText, r.report_name, {
+    const { summary, summaryEn, summaryKn, findings } = await generateReportSummary(extractedText, r.report_name, {
       filePath,
       mimeType,
       ocrConfidence,
       language,
     });
     execute(
-      "UPDATE medical_reports SET extracted_text = ?, ai_summary = ?, findings = ?, processing_status = 'completed' WHERE id = ?",
-      [extractedText, summary, findings, r.id]
+      "UPDATE medical_reports SET extracted_text = ?, ai_summary = ?, ai_summary_kn = ?, findings = ?, processing_status = 'completed' WHERE id = ?",
+      [extractedText, summaryEn, summaryKn, findings, r.id]
     );
 
     res.json({
       success: true,
-      data: { aiSummary: summary, findings, extractedText }
+      data: { aiSummary: summary, aiSummaryEn: summaryEn, aiSummaryKn: summaryKn, findings, extractedText }
     });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to generate summary' });

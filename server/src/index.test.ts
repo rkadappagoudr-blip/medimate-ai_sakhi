@@ -357,7 +357,7 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
       headers: { Authorization: `Bearer ${patientToken}` },
     });
     expect(enSessionsRes.status).toBe(200);
-    expect(enSessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(true);
+    expect(enSessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(false);
     expect(enSessionsRes.body.data.some((s: any) => s.id === secondSessionId)).toBe(false);
 
     const knSessionsRes = await invokeApp('GET', '/api/sakhi/sessions?language=kn', {
@@ -365,7 +365,7 @@ describe('MediMate AI End-to-End API Integration Tests', () => {
     });
     expect(knSessionsRes.status).toBe(200);
     expect(knSessionsRes.body.data.some((s: any) => s.id === secondSessionId)).toBe(true);
-    expect(knSessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(false);
+    expect(knSessionsRes.body.data.some((s: any) => s.id === firstSessionId)).toBe(true);
 
     const reloadSecond = await invokeApp('GET', `/api/sakhi/session?sessionId=${secondSessionId}&language=kn`, {
       headers: { Authorization: `Bearer ${patientToken}` },

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link, useLocation } from 'react-router-dom';
 import { Mail, Lock, AlertCircle, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { Logo } from '../../components/Logo';
@@ -19,6 +19,29 @@ export const Login: React.FC = () => {
 
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const navigateAfterLogin = (activeRole: UserRole) => {
+    const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string; state?: unknown } })?.from;
+    const defaultPath =
+      activeRole === 'patient'
+        ? '/patient/dashboard'
+        : activeRole === 'guardian'
+          ? '/guardian/dashboard'
+          : '/doctor/dashboard';
+    const allowedPath =
+      activeRole === 'patient' &&
+      typeof from?.pathname === 'string' &&
+      from.pathname.startsWith('/patient/') &&
+      from.pathname !== '/patient/login';
+
+    navigate(
+      allowedPath
+        ? { pathname: from!.pathname!, search: from!.search || '', hash: from!.hash || '' }
+        : defaultPath,
+      allowedPath ? { state: from?.state, replace: true } : undefined
+    );
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,9 +50,7 @@ export const Login: React.FC = () => {
 
     try {
       await login(email, password, role);
-      if (role === 'patient') navigate('/patient/dashboard');
-      else if (role === 'guardian') navigate('/guardian/dashboard');
-      else if (role === 'doctor') navigate('/doctor/dashboard');
+      navigateAfterLogin(role);
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check your credentials.');
     } finally {
@@ -63,9 +84,7 @@ export const Login: React.FC = () => {
 
     try {
       await login(demoEmail, demoPass, demoRole);
-      if (demoRole === 'patient') navigate('/patient/dashboard');
-      else if (demoRole === 'guardian') navigate('/guardian/dashboard');
-      else if (demoRole === 'doctor') navigate('/doctor/dashboard');
+      navigateAfterLogin(demoRole);
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check your credentials.');
     } finally {

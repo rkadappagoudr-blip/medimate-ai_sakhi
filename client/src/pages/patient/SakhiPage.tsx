@@ -11,6 +11,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { SakhiChatPanel } from '../../components/sakhi/SakhiChatPanel';
+import { SakhiFormattedText } from '../../components/sakhi/SakhiFormattedText';
 import { useSakhi } from '../../contexts/SakhiContext';
 
 export const SakhiPage: React.FC = () => {
@@ -169,7 +170,9 @@ export const SakhiPage: React.FC = () => {
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-[#26364A] truncate">{sess.title}</div>
                       {sess.summary && (
-                        <div className="text-[11px] text-[#546E7A] line-clamp-1 mt-0.5">{sess.summary}</div>
+                        <div className="text-[11px] text-[#546E7A] line-clamp-1 mt-0.5">
+                          <SakhiFormattedText text={sess.summary} />
+                        </div>
                       )}
                       <div className="text-[10px] text-midnight-400 mt-1 flex items-center gap-2">
                         <span>{sess.messageCount} msgs</span>

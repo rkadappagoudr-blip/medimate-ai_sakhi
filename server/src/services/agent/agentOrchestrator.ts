@@ -206,11 +206,14 @@ export async function runAgenticOrchestrator(params: {
         if (out.memoryPatch) Object.assign(memoryPatch, out.memoryPatch);
 
         if (out.ok && out.result?.booked) {
+          const doctorName = out.result.doctorName || pending.details.doctorName || 'your doctor';
           return {
             handled: true,
-            reply: `Your appointment is confirmed! ${out.result.doctorName || pending.details.doctorName} on ${out.result.date} at ${formatReadableTime(
-              out.result.timeSlot
-            )}. Booking Reference: **${out.result.bookingReference}**.`,
+            reply: isKn
+              ? `${doctorName} ಅವರೊಂದಿಗೆ ${out.result.date} ರಂದು ${formatReadableTime(out.result.timeSlot)} ಸಮಯಕ್ಕೆ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ವಿನಂತಿ ಸಲ್ಲಿಸಲಾಗಿದೆ. ವೈದ್ಯರ ದೃಢೀಕರಣಕ್ಕಾಗಿ ವಿನಂತಿ ಕಾಯುತ್ತಿದೆ; ಇದು ಇನ್ನೂ ದೃಢೀಕೃತ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಅಲ್ಲ. ಉಲ್ಲೇಖ ಸಂಖ್ಯೆ: **${out.result.bookingReference}**.`
+              : `Your appointment request with ${doctorName} for ${out.result.date} at ${formatReadableTime(
+                  out.result.timeSlot
+                )} has been submitted and is pending doctor confirmation. This is not yet a confirmed appointment. Booking Reference: **${out.result.bookingReference}**.`,
             actions,
             toolsUsed,
             taskPlan: {
@@ -220,7 +223,14 @@ export async function runAgenticOrchestrator(params: {
               steps: [
                 { id: '1', label: 'Verify slot availability', tool: 'search_available_appointments', status: 'completed' },
                 { id: '2', label: 'User confirmation received', status: 'completed' },
-                { id: '3', label: `Confirmed booking (${out.result.bookingReference})`, tool: 'book_appointment', status: 'completed' },
+                {
+                  id: '3',
+                  label: isKn
+                    ? `ಬುಕ್ಕಿಂಗ್ ವಿನಂತಿ ಸಲ್ಲಿಸಲಾಗಿದೆ (${out.result.bookingReference})`
+                    : `Booking request submitted (${out.result.bookingReference})`,
+                  tool: 'book_appointment',
+                  status: 'completed',
+                },
               ],
             },
             taskState: {

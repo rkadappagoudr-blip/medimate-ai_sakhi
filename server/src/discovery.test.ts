@@ -10,6 +10,7 @@ import { initializeDatabase, closeDatabase } from './db/index.js';
 import { queryOne, execute } from './db/helpers.js';
 import {
   analyzePatientRequirement,
+  hasDiscoveryBookingIntent,
   checkEmergencySymptoms,
   classifyMedicalSpecialty,
   validateLocationConsentAndCoords,
@@ -202,10 +203,56 @@ describe('Sakhi Smart Healthcare Discovery & Appointment Booking Scenarios (1-12
         },
       },
     });
+
     expect(chatRes.status).toBe(200);
     expect(chatRes.body.success).toBe(true);
     expect(chatRes.body.data.actions.some((a: any) => a.type === 'request_location_choice')).toBe(true);
     expect(chatRes.body.data.discoveryState.identifiedSpecialty).toBe('Dermatologist');
+  });
+
+  it('recognizes English, transliterated Kannada, and Kannada-script appointment requests', () => {
+    const cases = [
+      {
+        message: 'I need an appointment with a dermatologist near me.',
+        language: 'en' as const,
+        specialty: 'Dermatologist',
+      },
+      {
+        message: 'Nange hatra iro hospital alli skin doctor appointment beku.',
+        language: 'kn' as const,
+        specialty: 'Dermatologist',
+      },
+      {
+        message: 'Nange neurologist appointment beku.',
+        language: 'kn' as const,
+        specialty: 'Neurologist',
+      },
+      {
+        message: 'ನನಗೆ ಹತ್ತಿರದ ಆಸ್ಪತ್ರೆಯಲ್ಲಿ ಹೃದ್ರೋಗ ತಜ್ಞರನ್ನು ಭೇಟಿ ಮಾಡಬೇಕು.',
+        language: 'kn' as const,
+        specialty: 'Cardiologist',
+      },
+    ];
+
+    for (const testCase of cases) {
+      expect(hasDiscoveryBookingIntent(testCase.message)).toBe(true);
+      const analysis = analyzePatientRequirement(testCase.message, undefined, testCase.language);
+      expect(analysis.nextStep).toBe('request_location');
+      expect(analysis.state.identifiedSpecialty).toBe(testCase.specialty);
+      expect(analysis.replyMessage).toMatch(testCase.language === 'kn' ? /ಸ್ಥಳ|ಸ್ಥಳವನ್ನು/ : /location/i);
+    }
+
+    const neurologist = analyzePatientRequirement('I need an appointment with a neurologist', undefined, 'en');
+    expect(neurologist.state.identifiedSpecialty).toBe('Neurologist');
+    expect(neurologist.nextStep).toBe('request_location');
+
+    const surgeon = analyzePatientRequirement('I need a general surgeon appointment', undefined, 'en');
+    expect(surgeon.state.identifiedSpecialty).toBe('General Surgeon');
+    expect(surgeon.nextStep).toBe('request_location');
+
+    const unclearSurgery = analyzePatientRequirement('I need surgery', undefined, 'en');
+    expect(unclearSurgery.nextStep).toBe('ask_followup');
+    expect(unclearSurgery.replyMessage).toMatch(/General Physician|surgeon/i);
   });
 
   it('Scenario 2: Patient describes fever -> classifies as General Physician & discovers matching clinics', async () => {

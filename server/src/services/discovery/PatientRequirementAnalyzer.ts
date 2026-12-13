@@ -5,6 +5,7 @@
 // ============================================
 
 import type { PatientRequirementState } from '../../../../shared/types.js';
+import { normalizeKannadaMedicalInput } from '../domainGuard.js';
 import { checkEmergencySymptoms } from './EmergencySymptomChecker.js';
 import { classifyMedicalSpecialty } from './MedicalSpecialtyClassifier.js';
 
@@ -16,10 +17,10 @@ export interface RequirementAnalysisOutput {
 }
 
 const BOOKING_INTENT_REGEX =
-  /\b((book|schedule|consult|visit)\s+(an?\s+)?(appointment|doctor|clinic|consultation|visit|specialist|dermatologist|dentist|cardiologist|orthopedic|orthopaedic|ophthalmologist|ent(\s*specialist)?|physician|psychiatrist|psychologist|pediatrician|gynecologist|gastroenterologist)|find\s+(a\s+|an\s+|nearby\s+)?(doctor|clinic|hospital|specialist|dermatologist|dentist|cardiologist|orthopedic|orthopaedic|ophthalmologist|ent(\s*specialist)?|physician|psychiatrist|psychologist|pediatrician|gynecologist|gastroenterologist)|need\s+(to\s+see\s+)?(a\s+|an\s+)?(doctor|specialist|dermatologist|dentist|cardiologist|orthopedic|ophthalmologist|ent|physician|psychiatrist)|see\s+a\s+(doctor|specialist|dermatologist|dentist|cardiologist)|nearest\s+(clinic|hospital|doctor|specialist)|clinic\s+near\s+me|doctor\s+near\s+me|appointment\s+with)\b/i;
+  /\b((book|schedule|consult|visit)\s+(an?\s+)?(appointment|doctor|clinic|consultation|visit|specialist|dermatologist|dentist|cardiologist|neurologist|surgeon|orthopedic|orthopaedic|ophthalmologist|ent(\s*specialist)?|physician|psychiatrist|psychologist|pediatrician|gynecologist|gastroenterologist)|find\s+(a\s+|an\s+|nearby\s+)?(doctor|clinic|hospital|specialist|dermatologist|dentist|cardiologist|neurologist|surgeon|orthopedic|orthopaedic|ophthalmologist|ent(\s*specialist)?|physician|psychiatrist|psychologist|pediatrician|gynecologist|gastroenterologist)|need\s+(to\s+see\s+)?(a\s+|an\s+)?(doctor|specialist|dermatologist|dentist|cardiologist|neurologist|surgeon|orthopedic|ophthalmologist|ent|physician|psychiatrist)|see\s+a\s+(doctor|specialist|dermatologist|dentist|cardiologist|neurologist|surgeon)|nearest\s+(clinic|hospital|doctor|specialist)|clinic\s+near\s+me|doctor\s+near\s+me|appointment\s+with)\b/i;
 
 const EXPLICIT_SPECIALTY_REGEX =
-  /\b(dermatologist|dentist|ophthalmologist|cardiologist|orthopedic|orthopaedic|ent\s*specialist|psychiatrist|psychologist|pediatrician|gynecologist|gastroenterologist|general\s+physician)\b/i;
+  /\b(dermatologist|skin\s+(?:doctor|specialist)|dentist|ophthalmologist|eye\s+specialist|cardiologist|heart\s+(?:doctor|specialist)|neurologist|neuro\s+specialist|general\s+surgeon|surgeon|orthopedic|orthopaedic|ent\s*specialist|ear\s+nose\s+throat(?:\s+specialist)?|psychiatrist|psychologist|pediatrician|child\s+specialist|gynecologist|gynaecologist|gastroenterologist|general\s+physician|family\s+doctor)\b/i;
 
 const DURATION_REGEX =
   /\b(\d+\s*(day|days|week|weeks|month|months|hour|hours)|since\s+(yesterday|morning|last\s+\w+|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|today|yesterday|for\s+a\s+(few|couple)\s+(days|weeks)|past\s+\d+\s+\w+)\b/i;
@@ -29,8 +30,65 @@ const SEVERITY_REGEX = /\b(mild|slight|little|moderate|manageable|bad|severe|int
 const PRIOR_CONSULT_YES_REGEX = /\b(yes|already\s+(saw|visited|consulted)|seen\s+a\s+doctor|visited\s+a\s+clinic|consulted\s+before)\b/i;
 const PRIOR_CONSULT_NO_REGEX = /\b(no|haven'?t\s+(seen|consulted|visited)|first\s+time|not\s+yet)\b/i;
 
+function normalizeRequirementText(text: string): string {
+  return normalizeKannadaMedicalInput(text)
+    .toLowerCase()
+    .replace(/\b(?:nanage|nange|nanag)\b/g, 'i need')
+    .replace(/\b(?:hatra\s+iro|hatra\s+iruva|hatra)\b/g, 'nearby')
+    .replace(/\b(?:alli|olage)\b/g, 'in')
+    .replace(/\b(?:beku|beeku|bekagide)\b/g, 'need')
+    .replace(/\b(?:huduki|hudukiri|hudukalu)\b/g, 'find')
+    .replace(/\bskin\s+(?:doctor|specialist)\b/g, 'dermatologist')
+    .replace(/ನನಗೆ/g, 'i need')
+    .replace(/ನನಗೆ\s+ಹತ್ತಿರ(?:ದ|ದಲ್ಲಿ|ದಲ್ಲಿರುವ)?/g, 'i need nearby')
+    .replace(/ಹತ್ತಿರ(?:ದ|ದಲ್ಲಿ|ದಲ್ಲಿರುವ)?/g, 'nearby')
+    .replace(/ಆಸ್ಪತ್ರೆ(?:ಯಲ್ಲಿ|ಯ|ಗಳು)?/g, 'hospital')
+    .replace(/ಕ್ಲಿನಿಕ್(?:ನಲ್ಲಿ|ಗಳು)?/g, 'clinic')
+    .replace(/ಚರ್ಮ(?:ರೋಗ)?\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?/g, 'dermatologist')
+    .replace(/ಹೃದ್ರೋಗ\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?|ಹೃದಯ\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?/g, 'cardiologist')
+    .replace(/ನರ(?:ರೋಗ)?\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?|ನರವೈದ್ಯ(?:ರನ್ನು|ರು)?/g, 'neurologist')
+    .replace(/ಮೂಳೆ\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?|ಅಸ್ಥಿರೋಗ\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?/g, 'orthopedic specialist')
+    .replace(/ಸಾಮಾನ್ಯ\s*ಶಸ್ತ್ರಚಿಕಿತ್ಸಕ(?:ರನ್ನು|ರು)?|ಸರ್ಜನ್(?:ರನ್ನು|ರು)?/g, 'general surgeon')
+    .replace(/ಸ್ತ್ರೀರೋಗ\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?/g, 'gynecologist')
+    .replace(/ಮಕ್ಕಳ\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?/g, 'pediatrician')
+    .replace(/ಕಿವಿ\s*ಮೂಗು\s*ಗಂಟಲು\s*(?:ತಜ್ಞ|ವೈದ್ಯ)(?:ರನ್ನು|ರು)?/g, 'ent specialist')
+    .replace(/ಸಾಮಾನ್ಯ\s*(?:ವೈದ್ಯ|ಚಿಕಿತ್ಸಕ)(?:ರನ್ನು|ರು)?/g, 'general physician')
+    .replace(/(?:ವೈದ್ಯ|ತಜ್ಞ)(?:ರನ್ನು|ರು)?\s*ಭೇಟಿ\s*ಮಾಡಬೇಕು|ಭೇಟಿ\s*ಮಾಡಬೇಕು/g, 'appointment')
+    .replace(/ಅಪಾಯಿಂಟ್[\u200c\u200d\u0c81-\u0cff]*ಮೆಂಟ್|ಅಪಾಯಿಂಟ್ಮೆಂಟ್/g, 'appointment')
+    .replace(/(?:ಬೇಕು|ಬೇಕಾಗಿದೆ|ಬಯಸುತ್ತೇನೆ)/g, 'need');
+}
+
+function getKannadaSpecialtyLabel(specialty: string): string {
+  const labels: Record<string, string> = {
+    'General Physician': 'ಸಾಮಾನ್ಯ ವೈದ್ಯರು',
+    Cardiologist: 'ಹೃದ್ರೋಗ ತಜ್ಞರು',
+    Dermatologist: 'ಚರ್ಮರೋಗ ತಜ್ಞರು',
+    Neurologist: 'ನರವೈದ್ಯರು',
+    'General Surgeon': 'ಸಾಮಾನ್ಯ ಶಸ್ತ್ರಚಿಕಿತ್ಸಕರು',
+    'Orthopedic Specialist': 'ಮೂಳೆ-ಸಂಧಿ ತಜ್ಞರು',
+    Pediatrician: 'ಮಕ್ಕಳ ತಜ್ಞರು',
+    Gynecologist: 'ಸ್ತ್ರೀರೋಗ ತಜ್ಞರು',
+    'ENT Specialist': 'ಕಿವಿ-ಮೂಗು-ಗಂಟಲು ತಜ್ಞರು',
+    Ophthalmologist: 'ಕಣ್ಣಿನ ತಜ್ಞರು',
+    Dentist: 'ದಂತ ವೈದ್ಯರು',
+    Gastroenterologist: 'ಜೀರ್ಣಾಂಗ ತಜ್ಞರು',
+    'Mental Health Professional': 'ಮಾನಸಿಕ ಆರೋಗ್ಯ ತಜ್ಞರು',
+  };
+  return labels[specialty] || specialty;
+}
+
 export function hasDiscoveryBookingIntent(message: string): boolean {
-  return BOOKING_INTENT_REGEX.test(message || '');
+  const normalized = normalizeRequirementText(message || '');
+  return (
+    BOOKING_INTENT_REGEX.test(normalized) ||
+    /\b(?:need|want|looking\s+for|book|schedule|find)\b.{0,70}\b(?:appointment|consultation|doctor|specialist|surgeon|clinic|hospital)\b/i.test(
+      normalized
+    ) ||
+    /\b(?:appointment|consultation)\b.{0,40}\b(?:need|want|please|book|schedule)\b/i.test(normalized) ||
+    /\b(?:need|want|looking\s+for|book|schedule)\b.{0,30}\b(?:surgery|surgical|operation)\b|\b(?:surgery|surgical|operation)\b.{0,30}\b(?:appointment|consultation|surgeon)\b/i.test(
+      normalized
+    )
+  );
 }
 
 function extractSeverity(text: string): 'mild' | 'moderate' | 'severe' | undefined {
@@ -50,13 +108,14 @@ function extractSymptomsSegment(text: string): string {
 }
 
 function hasSubstantiveHealthConcern(text: string): boolean {
-  if (EXPLICIT_SPECIALTY_REGEX.test(text)) return true;
-  const stripped = extractSymptomsSegment(text);
+  const normalized = normalizeRequirementText(text);
+  if (EXPLICIT_SPECIALTY_REGEX.test(normalized)) return true;
+  const stripped = extractSymptomsSegment(normalized);
   // Needs at least 1 meaningful health word beyond generic filler
   return (
     stripped.length >= 4 &&
     /\b(pain|ache|fever|cold|cough|skin|rash|itch|acne|tooth|teeth|gum|eye|vision|ear|throat|sinus|bone|joint|knee|back|neck|heart|bp|pressure|sugar|stomach|acidity|anxiety|stress|sleep|depression|pregnant|weakness|fatigue|dizzy|headache|allergy|infection|bleeding|swelling|burn|vomit|diarrhea|hair|child|baby|dermatologist|dentist|cardiologist|orthopedic|ophthalmologist|ent|physician|psychiatrist|specialist)\b/i.test(
-      text
+      normalized
     )
   );
 }
@@ -84,10 +143,11 @@ export function analyzePatientRequirement(
 ): RequirementAnalysisOutput {
   const isKn = language === 'kn';
   const msg = (message || '').trim();
+  const normalizedMsg = normalizeRequirementText(msg);
 
   // 1. Emergency Screening ALWAYS runs first across both current message and accumulated symptoms
   const combinedSymptoms = [prevState?.symptoms, msg].filter(Boolean).join(' ');
-  const emergency = checkEmergencySymptoms(msg);
+  const emergency = checkEmergencySymptoms(normalizeKannadaMedicalInput(msg));
   if (emergency.isEmergency) {
     return {
       state: {
@@ -113,15 +173,31 @@ export function analyzePatientRequirement(
     : { ...(prevState || { stage: 'analyzing_symptoms', askedQuestions: [] }) };
 
   // Extract explicit specialty if mentioned
-  const specMatch = msg.match(EXPLICIT_SPECIALTY_REGEX);
+  const specMatch = normalizedMsg.match(EXPLICIT_SPECIALTY_REGEX);
   const explicitSpecialty = specMatch ? specMatch[1] : undefined;
+  const hasUnspecifiedSurgicalNeed =
+    hasDiscoveryBookingIntent(normalizedMsg) &&
+    /\b(?:surgery|surgical|operation|operate)\b/i.test(normalizedMsg) &&
+    !explicitSpecialty;
+
+  if (hasUnspecifiedSurgicalNeed) {
+    state.askedQuestions = Array.from(new Set([...(state.askedQuestions || []), 'surgical_clarification']));
+    state.stage = 'analyzing_symptoms';
+    return {
+      state,
+      nextStep: 'ask_followup',
+      replyMessage: isKn
+        ? 'ನೀವು ಸಾಮಾನ್ಯ ವೈದ್ಯರ ಮೌಲ್ಯಮಾಪನ ಬಯಸುತ್ತೀರಾ, ಅಥವಾ ವೈದ್ಯರು ಶಸ್ತ್ರಚಿಕಿತ್ಸಕನನ್ನು ಭೇಟಿ ಮಾಡಲು ಸೂಚಿಸಿದ್ದಾರೆಯೇ? ತಿಳಿದಿದ್ದರೆ ಯಾವ ರೀತಿಯ ಶಸ್ತ್ರಚಿಕಿತ್ಸೆ ಎಂದು ಹೇಳಿ.'
+        : 'Are you looking for an initial evaluation by a General Physician, or has a clinician recommended a surgeon? If known, what type of surgery was discussed?',
+    };
+  }
 
   // If currently awaiting location, treat message as manual location unless user states new symptoms
   if (state.stage === 'awaiting_location' && !startingFresh) {
     if (hasSubstantiveHealthConcern(msg) && !/\b\d{6}\b/.test(msg)) {
       // User added extra symptom detail before giving location
       state.symptoms = [state.symptoms, msg].filter(Boolean).join('. ');
-      const emergencyUpdate = checkEmergencySymptoms(state.symptoms);
+      const emergencyUpdate = checkEmergencySymptoms(normalizeKannadaMedicalInput(state.symptoms));
       if (emergencyUpdate.isEmergency) {
         return {
           state: { ...state, stage: 'emergency', emergencyDetected: true },
@@ -129,7 +205,10 @@ export function analyzePatientRequirement(
           replyMessage: emergencyUpdate.message,
         };
       }
-      const cls = classifyMedicalSpecialty(state.symptoms, explicitSpecialty || state.identifiedSpecialty);
+      const cls = classifyMedicalSpecialty(
+        normalizeKannadaMedicalInput(state.symptoms),
+        explicitSpecialty || state.identifiedSpecialty
+      );
       state.identifiedSpecialty = cls.specialty;
       state.specialtyConfidence = cls.confidence;
       state.specialtyReason = cls.reason;
@@ -137,7 +216,9 @@ export function analyzePatientRequirement(
         state,
         nextStep: 'request_location',
         replyMessage: isKn
-          ? `ಈ ವಿವರವನ್ನು ಹಂಚಿಕೊಂಡಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${cls.specialty}** ಸೂಕ್ತ ಪ್ರಾರಂಭಿಕ ತಜ್ಞರಾಗಿರಬಹುದು.\n\nಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ **ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ** ಅಥವಾ **ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ**.`
+          ? `ಈ ವಿವರವನ್ನು ಹಂಚಿಕೊಂಡಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${getKannadaSpecialtyLabel(
+              cls.specialty
+            )}** ಸೂಕ್ತ ಪ್ರಾರಂಭಿಕ ತಜ್ಞರಾಗಿರಬಹುದು.\n\nಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ **ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ** ಅಥವಾ **ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ**.`
           : `Thank you for sharing that detail. Based on what you've described, a **${cls.specialty}** may be an appropriate starting point (${cls.disclaimer})\n\n` +
             `To find nearby clinics, please **share your current location** or **enter your area, city, or PIN code** below.`,
       };
@@ -148,7 +229,9 @@ export function analyzePatientRequirement(
       state,
       nextStep: 'ready_for_search',
       replyMessage: isKn
-        ? `**${locQuery}** ಹತ್ತಿರದ **${state.identifiedSpecialty || 'General Physician'}** ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...`
+        ? `**${locQuery}** ಹತ್ತಿರದ **${getKannadaSpecialtyLabel(
+            state.identifiedSpecialty || 'General Physician'
+          )}** ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...`
         : `Searching for suitable **${state.identifiedSpecialty || 'General Physician'}** clinics near **${locQuery}**...`,
       explicitLocationQuery: locQuery,
     };
@@ -188,7 +271,10 @@ export function analyzePatientRequirement(
   }
 
   // Classify specialty once concern is known
-  const cls = classifyMedicalSpecialty(state.symptoms || '', explicitSpecialty || state.identifiedSpecialty);
+  const cls = classifyMedicalSpecialty(
+    normalizeRequirementText(state.symptoms || ''),
+    explicitSpecialty || state.identifiedSpecialty
+  );
   state.identifiedSpecialty = cls.specialty;
   state.specialtyConfidence = cls.confidence;
   state.specialtyReason = cls.reason;
@@ -232,7 +318,9 @@ export function analyzePatientRequirement(
       state,
       nextStep: 'ready_for_search',
       replyMessage: isKn
-        ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${cls.specialty}** ಸೂಕ್ತವಾಗಿರಬಹುದು. **${inlineLoc}** ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...`
+        ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${getKannadaSpecialtyLabel(
+            cls.specialty
+          )}** ಸೂಕ್ತವಾಗಿರಬಹುದು. **${inlineLoc}** ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...`
         : `Based on what you've described, a **${cls.specialty}** may be an appropriate starting point. Searching near **${inlineLoc}**...`,
       explicitLocationQuery: inlineLoc,
     };
@@ -244,7 +332,9 @@ export function analyzePatientRequirement(
     state,
     nextStep: 'request_location',
     replyMessage: isKn
-      ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${cls.specialty}** ಸೂಕ್ತ ಪ್ರಾರಂಭಿಕ ತಜ್ಞರಾಗಿರಬಹುದು.\n\nಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ **ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ** ಅಥವಾ **ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ**.`
+      ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${getKannadaSpecialtyLabel(
+          cls.specialty
+        )}** ಸೂಕ್ತ ಪ್ರಾರಂಭಿಕ ತಜ್ಞರಾಗಿರಬಹುದು.\n\nಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲು ದಯವಿಟ್ಟು ನಿಮ್ಮ **ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ** ಅಥವಾ **ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ**.`
       : `Based on what you've described, a **${cls.specialty}** may be an appropriate starting point.\n\n` +
         `*Note: ${cls.disclaimer}*\n\n` +
         `To find nearby clinics with open status, road travel times, and fees, would you like to **share your current location** or **enter your area, city, or PIN code manually**?`,

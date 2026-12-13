@@ -18,6 +18,7 @@ import {
   CLARIFICATION_RESPONSE,
   getStrictMedicalRejection,
   getClarificationResponse,
+  normalizeKannadaMedicalInput,
 } from './domainGuard.js';
 import type {
   AgentTaskPlan,
@@ -66,7 +67,7 @@ NEVER answer general-purpose non-medical questions (coding, math, jokes, sports,
 4. HEALTHCARE SAFETY:
 - Never claim to be a licensed doctor, never give a definitive diagnosis, never prescribe medication or recommend changing prescribed doses.
 - For serious red-flag symptoms or emergencies, advise calling 112 (India Emergency) or visiting an emergency room immediately.
-- Follow the active session language strictly: respond in natural, conversational Kannada (ಕನ್ನಡ) whenever the active session language is Kannada (`kn`), even if the user writes in Romanized Kannada (e.g., "Nange thale novu ide") or mixed Kannada-English, and in clear everyday English whenever the active session language is English (`en`), suitable for calm voice output (0.85x–1.0x speed).`;
+- Follow the active session language strictly: respond in natural, conversational Kannada (ಕನ್ನಡ) whenever the active session language is Kannada ('kn'), even if the user writes in Romanized Kannada (e.g., "Nange thale novu ide") or mixed Kannada-English, and in clear everyday English whenever the active session language is English ('en'), suitable for calm voice output (0.85x–1.0x speed).`;
 
 /**
  * Checks whether a user message is an unrelated non-healthcare query.
@@ -369,7 +370,7 @@ function runNativeClinicalAgent(
   context?: SakhiChatContext
 ): string {
   const raw = (query || '').trim();
-  const q = raw.toLowerCase();
+  const q = normalizeKannadaMedicalInput(raw);
   const name = context?.patientName ? context.patientName.split(' ')[0] : context?.language === 'kn' ? 'ಸ್ನೇಹಿತರೇ' : 'there';
   const isKannada = context?.language === 'kn';
   const hasHistory = Boolean(context?.history && context.history.length > 0);
@@ -760,7 +761,29 @@ Hello ${name}! Consistent medication timing is key to maintaining stable therapy
 You can view today's medication schedule anytime on your Patient Dashboard!`;
   }
 
-  // 10. MULTI-TURN FOLLOW-UP CONTEXT (e.g., short Kannada/English answer to previous symptom turn)
+  // 10. FATIGUE / GENERAL UNWELLNESS
+  if (
+q.includes('fatigue') ||
+q.includes('tired') ||
+q.includes('weakness') ||
+/ಸುಸ್ತು|ಆಯಾಸ|ನಿಶ್ಯಕ್ತಿ/.test(raw)
+  ) {
+if (isKannada) {
+  return `ನಿಮಗೆ ಸುಸ್ತು ಅಥವಾ ಅಸ್ವಸ್ಥತೆ ಅನಿಸುತ್ತಿರುವುದು ತಿಳಿದು ಬೇಸರವಾಗಿದೆ. ಇದಕ್ಕೆ ಹಲವು ಕಾರಣಗಳಿರಬಹುದು; ಈ ಮಾಹಿತಿಯಿಂದ ಮಾತ್ರ ಕಾರಣವನ್ನು ನಿರ್ಧರಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.
+
+ದಯವಿಟ್ಟು ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ, ನೀರು ಕುಡಿಯಿರಿ ಮತ್ತು ಸಾಧ್ಯವಾದರೆ ಲಘು ಆಹಾರ ಸೇವಿಸಿ. ಈ ಸುಸ್ತು ಯಾವಾಗಿನಿಂದ ಇದೆ? ಜ್ವರ, ತಲೆಸುತ್ತು, ಉಸಿರಾಟದ ತೊಂದರೆ ಅಥವಾ ಬೇರೆ ಯಾವುದೇ ಲಕ್ಷಣಗಳಿವೆಯೇ?
+
+ಸುಸ್ತು ತೀವ್ರವಾಗಿದ್ದರೆ, ಹೆಚ್ಚಾಗುತ್ತಿದ್ದರೆ ಅಥವಾ ಎದೆನೋವು, ಉಸಿರಾಟದ ತೊಂದರೆ, ಗೊಂದಲ ಅಥವಾ ಪ್ರಜ್ಞೆ ತಪ್ಪುವಿಕೆ ಜೊತೆಯಾದರೆ ತಕ್ಷಣ ವೈದ್ಯಕೀಯ ಸಹಾಯ ಪಡೆಯಿರಿ.`;
+}
+
+return `I'm sorry you're feeling unwell. Fatigue can have many causes, and I can't determine the cause from this alone.
+
+Please rest, drink water, and have a light meal if you have not eaten. When did this start? Do you also have a fever, dizziness, breathing difficulty, or any other symptoms?
+
+Seek urgent medical help if the weakness is severe or worsening, or comes with chest pain, trouble breathing, confusion, or fainting.`;
+  }
+
+  // 11. MULTI-TURN FOLLOW-UP CONTEXT (e.g., short Kannada/English answer to previous symptom turn)
   if (hasHistory && recentHistoryText) {
     if (isKannada) {
       return `🩺 **ಸಖಿ ಆರೋಗ್ಯ ಸಂವಾದ ಮುಂದುವರಿಕೆ**
@@ -785,7 +808,7 @@ To help guide you safely based on our conversation:
 If symptoms persist or worsen, I can help you find or book a consultation with a verified doctor on MediMate.`;
   }
 
-  // 11. GENERAL GREETINGS & COMPANION CHAT
+  // 12. GENERAL GREETINGS & COMPANION CHAT
   if (
     q.includes('hi') ||
     q.includes('hello') ||
@@ -818,7 +841,7 @@ I am here to assist you with:
 How are you feeling today, and how may I assist you with your health?`;
   }
 
-  // 12. DEFAULT CLINICAL REASONING RESPONSE
+  // 13. DEFAULT CLINICAL REASONING RESPONSE
   if (isKannada) {
     return `🩺 **ಸಖಿ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ**
 
@@ -852,6 +875,8 @@ export interface SakhiReportContext {
   reportDate?: string;
   extractedText?: string;
   aiSummary?: string;
+  aiSummaryEn?: string;
+  aiSummaryKn?: string;
   findings?: string;
   inlineFilePath?: string;
   inlineMimeType?: string;
@@ -1267,6 +1292,7 @@ REGISTERED HEALTHCARE TOOLS POLICY:
       contextPrompt += `\n\nSTRICT PERSISTENT LANGUAGE LOCK (KANNADA - kn):
 - The active conversation language is KANNADA (ಕನ್ನಡ).
 - You MUST respond ONLY in natural, warm, conversational Kannada script (ಕನ್ನಡ), even if the user writes in Romanized Kannada / Kanglish (e.g., "Nange thale novu ide", "Oota madida mele hotte novu agtha ide", "Nanage tale sutththa ide") or mixes English medical words (e.g., "Nange swalpa nausea agtha ide").
+- Understand common spelling variations such as "thale/tale novu", "novthide", "jwara/jvara bandide", "hotte novu", and "sustha agtilla". Use natural everyday Kannada rather than word-for-word translation. If the symptom or its timing/negation is unclear, ask a brief follow-up instead of guessing.
 - Common Roman Kannada terms to understand accurately: "thale novu" = headache, "jwara" = fever, "ninne inda" = since yesterday, "hotte novu" = stomach pain, "oota madida mele" = after eating, "tale sutththa ide" = dizziness/vertigo, "vaanti/okkarike" = nausea/vomiting, "ede novu" = chest pain, "usirata" = breathing, "en madli/madbeku" = what should I do, "swalpa" = a little, "tumba/jaasti" = very/a lot.
 - NEVER switch your response language to English unless the user explicitly asks to switch to English.
 - Ask 1-2 relevant follow-up questions, give cautious non-diagnostic comfort guidance, and highlight red-flag emergency warning signs with 112 when appropriate.`;
@@ -1316,6 +1342,8 @@ The patient is currently asking about a specific medical report in their MediMat
 ${(r.extractedText || '').trim() || '[No plain text was extracted yet]'}
 """`;
       if (r.aiSummary) contextPrompt += `\n- Stored AI Summary:\n${r.aiSummary}`;
+      if (r.aiSummaryEn) contextPrompt += `\n- Stored English Summary:\n${r.aiSummaryEn}`;
+      if (r.aiSummaryKn) contextPrompt += `\n- Stored Kannada Summary:\n${r.aiSummaryKn}`;
       if (r.findings) contextPrompt += `\n- Stored Key Findings:\n${r.findings}`;
       contextPrompt += `\n\nREPORT EXPLANATION RULES:
 1. Base your answer directly on the actual extracted contents (or attached report file) above.
@@ -1761,31 +1789,52 @@ export async function generateReportSummary(
   extractedText: string,
   reportName: string,
   options?: { filePath?: string; mimeType?: string; ocrConfidence?: 'high' | 'medium' | 'low'; language?: 'en' | 'kn' }
-): Promise<{ summary: string; findings: string }> {
+): Promise<{ summary: string; summaryEn: string; summaryKn: string; findings: string }> {
   const cleanExtracted = (extractedText || '').trim();
   const isLowConfidence = options?.ocrConfidence === 'low' || cleanExtracted.length < 25;
   const isKannada = options?.language === 'kn';
+  const reportedValueLines = cleanExtracted
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => /\d/.test(line));
+  const flaggedValueLines = reportedValueLines.filter(line =>
+    /\b(?:high|low|abnormal|out of range|flagged|critical)\b/i.test(line)
+  );
+  const reportHighlights = [...flaggedValueLines, ...reportedValueLines.filter(line => !flaggedValueLines.includes(line))]
+    .slice(0, 3)
+    .join('; ');
+  const lowConfidenceNoteEn =
+    'Text readability was limited; please use the extracted values cautiously and upload a clearer copy if any detail is missing.';
+  const lowConfidenceNoteKn =
+    'ವರದಿಯ ಪಠ್ಯ ಸ್ಪಷ್ಟತೆ ಕಡಿಮೆಯಿತ್ತು; ವಿವರಗಳು ತಪ್ಪಿದ್ದರೆ ಸ್ಪಷ್ಟವಾದ ಪ್ರತಿಯನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.';
+  const fallbackSummaryEn = cleanExtracted
+    ? `Readable text was extracted from "${reportName}".${reportHighlights ? ` Reported values include: ${reportHighlights}.` : ''} The findings below show the extracted details; no additional interpretation is available. Please review them with your doctor.`
+    : `Readable text could not be extracted from "${reportName}". Please upload a clearer image or digital PDF so its test names and values can be reviewed. No findings are interpreted because readable values were not available.`;
+  const fallbackSummaryKn = cleanExtracted
+    ? `"${reportName}" ವರದಿಯಿಂದ ಓದಬಹುದಾದ ಪಠ್ಯವನ್ನು ಪಡೆಯಲಾಗಿದೆ.${reportHighlights ? ` ವರದಿಯಲ್ಲಿ ಕಾಣುವ ಮೌಲ್ಯಗಳು: ${reportHighlights}.` : ''} ಕೆಳಗೆ ಓದಿದ ವಿವರಗಳಿವೆ; ಹೆಚ್ಚುವರಿ ವೈದ್ಯಕೀಯ ಅರ್ಥವಿವರಣೆ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ವೈದ್ಯರೊಂದಿಗೆ ಪರಿಶೀಲಿಸಿ.`
+    : `"${reportName}" ವರದಿಯಿಂದ ಓದಬಹುದಾದ ಪಠ್ಯವನ್ನು ಪಡೆಯಲಾಗಲಿಲ್ಲ. ಪರೀಕ್ಷೆಯ ಹೆಸರುಗಳು ಮತ್ತು ಮೌಲ್ಯಗಳನ್ನು ಪರಿಶೀಲಿಸಲು ಸ್ಪಷ್ಟವಾದ ಚಿತ್ರ ಅಥವಾ ಡಿಜಿಟಲ್ PDF ಅಪ್‌ಲೋಡ್ ಮಾಡಿ. ಓದಬಹುದಾದ ಮೌಲ್ಯಗಳಿಲ್ಲದ ಕಾರಣ ಯಾವುದೇ ಅಂಶಗಳಿಗೆ ಅರ್ಥವಿವರಣೆ ನೀಡಲಾಗಿಲ್ಲ.`;
 
   // 1. Try Gemini Cloud if available
   const apiKey = getGeminiApiKey();
   if (apiKey) {
-    const prompt = `Analyze this medical report carefully.
+    const prompt = `Analyze the supplied medical report carefully and produce two language versions of the same concise summary.
 Report Title: ${reportName}
 Extracted Report Text:
 """
 ${cleanExtracted || '[No text extracted from parser — check attached document if present]'}
 """
-${isKannada ? 'LANGUAGE: Write the SUMMARY and FINDINGS explanations in simple, natural Kannada (ಕನ್ನಡ), keeping exact medical test names, numbers, and units accurate.' : ''}
 
-Respond strictly in two clearly labeled sections:
-SUMMARY:
-Provide a simple, clear 2-3 paragraph ${isKannada ? 'Kannada (ಕನ್ನಡ)' : 'plain-English'} explanation of what this report shows, explaining any medical terms for a non-medical patient. Distinguish clearly between facts present in the report and general explanation. If the report is unclear or unreadable, state that clearly and ask the patient to upload a clearer image or PDF. Include a brief reminder that this does not replace a doctor's evaluation.
+Respond using exactly these labeled sections:
+SUMMARY_EN:
+Write in plain, natural English in 1-2 short paragraphs. Explain the most important findings and unfamiliar terms simply. State which results are within or outside a reference range only when the report provides that range or flag. Include important warnings only when supported by the report. Do not diagnose or recommend treatment.
+
+SUMMARY_KN:
+Write a fluent, natural Kannada (ಕನ್ನಡ) version in 1-2 short paragraphs. It must communicate the same findings, interpretation, and warnings as SUMMARY_EN; do not translate word-for-word. Preserve medical test names, all numbers including decimals, units, dates, and reference ranges exactly as reported. Explain unfamiliar terms simply without changing their meaning. Do not diagnose or recommend treatment.
 
 FINDINGS:
-List the extracted details clearly using bullet points:
-- Patient info & Report date (only if shown)
-- Exact test name: value unit (Reference range: ...) — explicitly mark [OUT OF RANGE / FLAGGED] for abnormal values if shown in the report.
-NEVER invent or guess any missing values or reference ranges.`;
+List the key report facts, retaining exact test names, decimal values, units, and reference ranges from the source. Mark abnormal results only when the report itself flags them or provides a range showing they are outside it. Do not invent, infer, or omit important abnormal findings. Keep this section concise.
+
+General rules: use only information present in the report; distinguish reported facts from explanation; if text is missing or unclear, say so rather than guessing. Keep each summary short and patient-friendly. Add one brief reminder that this explanation does not replace a clinician's evaluation.`;
 
     const parts: GeminiPart[] = [{ text: prompt }];
     if (
@@ -1813,49 +1862,53 @@ NEVER invent or guess any missing values or reference ranges.`;
       2048
     );
     if (cloudResponse) {
-      let summary = cloudResponse;
-      let findings = '';
-      const summaryMatch = cloudResponse.match(/SUMMARY:\s*([\s\S]*?)(?=FINDINGS:|$)/i);
-      const findingsMatch = cloudResponse.match(/FINDINGS:\s*([\s\S]*?)$/i);
-      if (summaryMatch) summary = summaryMatch[1].trim();
-      if (findingsMatch) findings = findingsMatch[1].trim();
-      if (isLowConfidence && !/unclear|clearer|unreadable/i.test(summary)) {
-        summary = `⚠️ Note: Text readability on this file was limited. Please consider uploading a sharper photo or digital PDF for full accuracy.\n\n${summary}`;
+      const summaryEnMatch = cloudResponse.match(/SUMMARY_EN\s*:\s*([\s\S]*?)(?=SUMMARY_KN\s*:|FINDINGS\s*:|$)/i);
+      const summaryKnMatch = cloudResponse.match(/SUMMARY_KN\s*:\s*([\s\S]*?)(?=FINDINGS\s*:|$)/i);
+      const findingsMatch = cloudResponse.match(/FINDINGS\s*:\s*([\s\S]*?)$/i);
+      let summaryEn = summaryEnMatch?.[1]?.trim() || fallbackSummaryEn;
+      let summaryKn = summaryKnMatch?.[1]?.trim() || fallbackSummaryKn;
+      const findings =
+        findingsMatch?.[1]?.trim() ||
+        cleanExtracted
+          .split(/\r?\n/)
+          .map(line => line.trim())
+          .filter(Boolean)
+          .join('\n');
+      if (isLowConfidence) {
+        if (!/unclear|clearer|unreadable|could not be extracted/i.test(summaryEn)) {
+          summaryEn = `${lowConfidenceNoteEn}\n\n${summaryEn}`;
+        }
+        if (!/ಸ್ಪಷ್ಟ|ಓದಲಾಗ|ಪಡೆಯಲಾಗಲಿಲ್ಲ/.test(summaryKn)) {
+          summaryKn = `${lowConfidenceNoteKn}\n\n${summaryKn}`;
+        }
       }
-      return { summary, findings };
-    }
-  }
-
-  // 2. Native fallback (only summarizes what is actually present; warns if text is missing)
-  if (!cleanExtracted) {
-    if (isKannada) {
       return {
-        summary: `"${reportName}" ವರದಿಯಿಂದ ಸ್ಪಷ್ಟವಾದ ಪಠ್ಯವನ್ನು ಓದಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ಪಷ್ಟವಾದ, ಹೆಚ್ಚು ರೆಸಲ್ಯೂಶನ್ ಇರುವ ಫೋಟೋ (JPG/PNG) ಅಥವಾ ಡಿಜಿಟಲ್ PDF ಅಪ್‌ಲೋಡ್ ಮಾಡಿ. (ಸೂಚನೆ: AI ವಿವರಣೆಗಳು ವೈದ್ಯರ ತಪಾಸಣೆಗೆ ಬದಲಿಯಲ್ಲ.)`,
-        findings: `• ವರದಿಯ ಹೆಸರು: ${reportName}\n• OCR ಸ್ಥಿತಿ: ಪಠ್ಯ ಸ್ಪಷ್ಟವಾಗಿಲ್ಲ / ಕಂಡುಬಂದಿಲ್ಲ\n• ಸಲಹೆ: ಸ್ಪಷ್ಟವಾದ ಪ್ರತಿಯನ್ನು ಮತ್ತೆ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ ಅಥವಾ ವೈದ್ಯರನ್ನು ಸಂಪರ್ಕಿಸಿ.`,
+        summary: isKannada ? summaryKn : summaryEn,
+        summaryEn,
+        summaryKn,
+        findings,
       };
     }
-    return {
-      summary: `We could not read clear text from "${reportName}". Please upload a clearer high-resolution photo (JPG/PNG) or a digital PDF so Sakhi AI can extract and explain your exact values. (Note: AI explanations do not replace a doctor's evaluation.)`,
-      findings: `• Report Name: ${reportName}\n• OCR Status: Low readability / no text detected\n• Recommendation: Re-upload a clearer scan or consult your doctor directly.`,
-    };
   }
 
+  // Native fallback repeats only extracted facts and avoids unsupported interpretation.
   const lines = cleanExtracted
     .split(/\r?\n/)
     .map(l => l.trim())
-    .filter(l => l.length > 2)
-    .slice(0, 8);
-
-  if (isKannada) {
-    return {
-      summary: `"${reportName}" ವರದಿಯಿಂದ ಪಠ್ಯವನ್ನು (${cleanExtracted.length} ಅಕ್ಷರಗಳು) ಯಶಸ್ವಿಯಾಗಿ ಪಡೆಯಲಾಗಿದೆ. ವರದಿಯ ಪ್ರಮುಖ ಅಂಶಗಳನ್ನು ಕೆಳಗೆ ಪಟ್ಟಿ ಮಾಡಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಈ ಮೌಲ್ಯಗಳನ್ನು ನಿಮ್ಮ ವೈದ್ಯರೊಂದಿಗೆ ಪರಿಶೀಲಿಸಿ — AI ಸಾರಾಂಶವು ವೃತ್ತಿಪರ ವೈದ್ಯಕೀಯ ಮೌಲ್ಯಮಾಪನಕ್ಕೆ ಬದಲಿಯಲ್ಲ.`,
-      findings: lines.map(l => `• ${l}`).join('\n'),
-    };
+    .filter(Boolean);
+  let summaryEn = fallbackSummaryEn;
+  let summaryKn = fallbackSummaryKn;
+  if (isLowConfidence && cleanExtracted) {
+    summaryEn = `${lowConfidenceNoteEn}\n\n${summaryEn}`;
+    summaryKn = `${lowConfidenceNoteKn}\n\n${summaryKn}`;
   }
-
   return {
-    summary: `Extracted text from "${reportName}" has been saved (${cleanExtracted.length} characters). Key lines were indexed from your uploaded document. Please review these values with your doctor, as AI summaries are not a substitute for professional medical evaluation.`,
-    findings: lines.map(l => `• ${l}`).join('\n'),
+    summary: isKannada ? summaryKn : summaryEn,
+    summaryEn,
+    summaryKn,
+    findings: cleanExtracted
+      ? lines.join('\n')
+      : `Report Name: ${reportName}\nOCR Status: No readable text detected`,
   };
 }
 
@@ -1869,7 +1922,7 @@ export async function explainReport(
 ): Promise<string> {
   const result = await generateReportSummary(extractedText, reportName, options);
   if (options?.language === 'kn') {
-    return `📋 **ವೈದ್ಯಕೀಯ ವರದಿ ವಿಶ್ಲೇಷಣೆ: ${reportName}**\n\n**ಸರಳ ವಿವರಣೆ (AI Explanation):**\n${result.summary}\n\n**ಪ್ರಮುಖ ಅಂಶಗಳು (Extracted Values):**\n${result.findings}\n\n*ಸೂಚನೆ: ಈ ವಿವರಣೆ ನಿಮ್ಮ ವರದಿಯನ್ನು ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು ಸಹಾಯ ಮಾಡುತ್ತದೆ; ಇದು ವೈದ್ಯರ ಸಲಹೆಗೆ ಬದಲಿಯಲ್ಲ.*`;
+    return `📋 **ವೈದ್ಯಕೀಯ ವರದಿ ವಿಶ್ಲೇಷಣೆ: ${reportName}**\n\n**ಸರಳ ವಿವರಣೆ (ಕನ್ನಡ):**\n${result.summaryKn}\n\n**Simple Explanation (English):**\n${result.summaryEn}\n\n**ಪ್ರಮುಖ ಅಂಶಗಳು (Extracted Values):**\n${result.findings}`;
   }
-  return `📋 **Patient-Friendly Report Analysis: ${reportName}**\n\n**AI Explanation:**\n${result.summary}\n\n**Extracted Values & Key Findings:**\n${result.findings}\n\n*Disclaimer: This AI explanation helps you understand your medical report and is not a substitute for a qualified doctor's evaluation.*`;
+  return `📋 **Patient-Friendly Report Analysis: ${reportName}**\n\n**Simple Explanation (English):**\n${result.summaryEn}\n\n**ಸರಳ ವಿವರಣೆ (ಕನ್ನಡ):**\n${result.summaryKn}\n\n**Extracted Values & Key Findings:**\n${result.findings}`;
 }

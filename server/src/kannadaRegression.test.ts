@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import http from 'http';
@@ -7,8 +7,10 @@ process.env.DATABASE_PATH = ':memory:';
 
 import { app, seedInitialData } from './index.js';
 import { initializeDatabase, closeDatabase } from './db/index.js';
-import { classifyMessageDomain } from './services/domainGuard.js';
+import { classifyMessageDomain, normalizeKannadaMedicalInput, resolveSakhiLanguage } from './services/domainGuard.js';
+import { generateReportSummary } from './services/ai.js';
 import { transcribeAudioWithGemini } from './services/speech.js';
+import { resetModelManagerForTesting, setCatalogFetcherForTesting } from './services/geminiModelManager.js';
 
 interface TestResponse {
   status: number;
@@ -198,6 +200,52 @@ describe('Sakhi Kannada Language Consistency & Conversation Understanding', () =
     }
   });
 
+  it('infers response language and recognizes common Kannada transliteration variants', async () => {
+    const resetRes = await invokeApp('POST', '/api/sakhi/session/reset', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+      body: { language: 'kn' },
+    });
+    const sessionId = resetRes.body.data.id;
+    const cases = [
+      { message: 'Nange thale novthide en madli?', selectedLanguage: 'en', topic: /ತಲೆನೋವು|ತಲೆ\s*ನೋವು/ },
+      { message: 'Nanage jwara bandide.', selectedLanguage: 'en', topic: /ಜ್ವರ/ },
+      { message: 'Nange sustha agtilla.', selectedLanguage: 'en', topic: /ಸುಸ್ತು|ಅಸ್ವಸ್ಥತೆ/ },
+      { message: 'Nange hotte novu ide.', selectedLanguage: 'en', topic: /ಹೊಟ್ಟೆ/ },
+      { message: 'Nange ivattu tumba nausea agtide.', selectedLanguage: 'en', topic: /ವಾಕರಿಕೆ/ },
+      { message: 'ನನಗೆ ತಲೆ ನೋವು ಇದೆ. ಏನು ಮಾಡಬೇಕು?', selectedLanguage: 'en', topic: /ತಲೆನೋವು|ತಲೆ\s*ನೋವು/ },
+      {
+        message: 'I have a mild headache and fever since yesterday.',
+        selectedLanguage: 'kn',
+        topic: /headache|fever/i,
+      },
+      {
+        message: 'Nange headache ide, swalpa nausea kooda agtha ide.',
+        selectedLanguage: 'en',
+        topic: /ವಾಕರಿಕೆ/,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const expectedLanguage = resolveSakhiLanguage(testCase.message, testCase.selectedLanguage as 'en' | 'kn');
+      const response = await invokeApp('POST', '/api/sakhi/chat', {
+        headers: { Authorization: `Bearer ${patientToken}` },
+        body: {
+          message: testCase.message,
+          language: testCase.selectedLanguage,
+          context: { sessionId },
+        },
+      });
+
+      expect(response.status).toBe(200);
+      expect(expectedLanguage).toBe(response.body.data.language);
+      expect(response.body.data.domainCategory).toBe('MEDICAL_HEALTHCARE');
+      expect(response.body.data.reply).toMatch(testCase.topic);
+    }
+
+    expect(normalizeKannadaMedicalInput('Nange thale novthide')).toContain('headache');
+    expect(normalizeKannadaMedicalInput('Nange sustha agtilla')).toContain('fatigue');
+  });
+
   it('3. Handles Kannada-English mixed (Kanglish) medical conversation consistently in Kannada', async () => {
     const mixedMessages = [
       'Nange headache ide, swalpa nausea kooda agtha ide.',
@@ -364,13 +412,58 @@ describe('Sakhi Kannada Language Consistency & Conversation Understanding', () =
     // 7f. Non-medical query in Kannada returns Kannada refusal, never English
     const nonMedRes = await invokeApp('POST', '/api/sakhi/chat', {
       headers: { Authorization: `Bearer ${patientToken}` },
-      body: { message: 'Who won yesterday IPL cricket match?', language: 'kn' },
+      body: { message: 'Ninne IPL cricket match yaaru gedru?', language: 'en' },
     });
     expect(nonMedRes.status).toBe(200);
     expect(nonMedRes.body.data.language).toBe('kn');
     expect(nonMedRes.body.data.domainCategory).toBe('NON_MEDICAL');
     expect(hasKannadaScript(nonMedRes.body.data.reply)).toBe(true);
     assertNotEnglishFallback(nonMedRes.body.data.reply);
+  });
+
+  it('verifies Kannada speech transcription without translating the transcript', async () => {
+    const previousKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-key';
+    resetModelManagerForTesting();
+    setCatalogFetcherForTesting(async () => [
+      { id: 'gemini-1.5-flash', name: 'models/gemini-1.5-flash', supportedGenerationMethods: ['generateContent'] },
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        transcript: 'ನನಗೆ ತಲೆ ನೋವು ಇದೆ',
+                        confidence: 0.96,
+                        unclear: false,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+      }))
+    );
+
+    try {
+      const result = await transcribeAudioWithGemini(Buffer.alloc(2400, 1), 'audio/webm', 'en');
+      expect(result.transcript).toBe('ನನಗೆ ತಲೆ ನೋವು ಇದೆ');
+      expect(result.language).toBe('kn');
+      expect(result.unclear).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      process.env.GEMINI_API_KEY = previousKey;
+      resetModelManagerForTesting();
+    }
   });
 
   it('8. Handles Kannada medical report upload and Kannada follow-up questions', async () => {
@@ -404,10 +497,21 @@ describe('Sakhi Kannada Language Consistency & Conversation Understanding', () =
     expect(upRes.body.data.language).toBe('kn');
     expect(hasKannadaScript(upRes.body.data.reply)).toBe(true);
     assertNotEnglishFallback(upRes.body.data.reply);
+    expect(upRes.body.data.reportContext.aiSummaryEn).toContain('225 mg/dL');
+    expect(upRes.body.data.reportContext.aiSummaryKn).toContain('225 mg/dL');
+    expect(hasKannadaScript(upRes.body.data.reportContext.aiSummaryKn)).toBe(true);
+    expect(upRes.body.data.reply).toContain('Simple Explanation (English):');
+    expect(upRes.body.data.reply).toContain('ಸರಳ ವಿವರಣೆ (ಕನ್ನಡ):');
 
     const sessionId = upRes.body.data.sessionId;
     const reportId = upRes.body.data.attachment.reportId;
     const documentId = upRes.body.data.attachment.documentId;
+    const storedReports = await invokeApp('GET', '/api/reports', {
+      headers: { Authorization: `Bearer ${patientToken}` },
+    });
+    const storedReport = storedReports.body.data.find((report: any) => report.id === reportId);
+    expect(storedReport.aiSummaryEn).toContain('225 mg/dL');
+    expect(storedReport.aiSummaryKn).toContain('225 mg/dL');
 
     const followUpRes = await invokeApp('POST', '/api/sakhi/chat', {
       headers: { Authorization: `Bearer ${patientToken}` },
@@ -426,6 +530,104 @@ describe('Sakhi Kannada Language Consistency & Conversation Understanding', () =
       headers: { Authorization: `Bearer ${patientToken}` },
     });
     expect(delRes.status).toBe(200);
+  });
+
+  it('summarizes medical report values in Kannada and English without changing units', async () => {
+    const reportText =
+      'Lipid Profile\nTotal Cholesterol: 225 mg/dL (Desirable <200)\nFasting Glucose: 118 mg/dL (70-99 High)';
+
+    const kannada = await generateReportSummary(reportText, 'Annual Lab Report', { language: 'kn' });
+    expect(hasKannadaScript(kannada.summary)).toBe(true);
+    expect(kannada.summaryEn).toContain('225 mg/dL');
+    expect(kannada.summaryKn).toContain('225 mg/dL');
+    expect(kannada.summary).toBe(kannada.summaryKn);
+    expect(kannada.findings).toContain('Total Cholesterol: 225 mg/dL (Desirable <200)');
+    expect(kannada.findings).toContain('Fasting Glucose: 118 mg/dL (70-99 High)');
+
+    const english = await generateReportSummary(reportText, 'Annual Lab Report', { language: 'en' });
+    expect(hasKannadaScript(english.summary)).toBe(false);
+    expect(english.summary).toBe(english.summaryEn);
+    expect(english.summaryEn).toContain('225 mg/dL');
+    expect(english.summaryKn).toContain('225 mg/dL');
+    expect(english.findings).toContain('Total Cholesterol: 225 mg/dL (Desirable <200)');
+    expect(english.findings).toContain('Fasting Glucose: 118 mg/dL (70-99 High)');
+  });
+
+  it('parses Gemini report output into concise parallel English and Kannada summaries', async () => {
+    const previousKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-key';
+    resetModelManagerForTesting();
+    setCatalogFetcherForTesting(async () => [
+      { id: 'gemini-1.5-flash', name: 'models/gemini-1.5-flash', supportedGenerationMethods: ['generateContent'] },
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: [
+                        'SUMMARY_EN:',
+                        'Fasting glucose is 118.4 mg/dL, above the stated 70-99 mg/dL range. This is a reported finding, not a diagnosis.',
+                        '',
+                        'SUMMARY_KN:',
+                        'ಉಪವಾಸದ ಗ್ಲೂಕೋಸ್ 118.4 mg/dL ಆಗಿದ್ದು, ವರದಿಯ 70-99 mg/dL ಮಿತಿಗಿಂತ ಹೆಚ್ಚಿದೆ. ಇದು ವರದಿಯ ಅಂಶ ಮಾತ್ರ, ರೋಗನಿರ್ಣಯವಲ್ಲ.',
+                        '',
+                        'FINDINGS:',
+                        'Fasting glucose: 118.4 mg/dL (Reference: 70-99 mg/dL) HIGH',
+                      ].join('\n'),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+      }))
+    );
+
+    try {
+      const result = await generateReportSummary(
+        'Fasting glucose: 118.4 mg/dL (Reference: 70-99 mg/dL) HIGH',
+        'Glucose Report',
+        { language: 'kn' }
+      );
+      expect(result.summary).toBe(result.summaryKn);
+      expect(result.summaryEn).toContain('118.4 mg/dL');
+      expect(result.summaryKn).toContain('118.4 mg/dL');
+      expect(result.summaryEn).toContain('70-99 mg/dL');
+      expect(result.summaryKn).toContain('70-99 mg/dL');
+      expect(result.findings).toContain('118.4 mg/dL (Reference: 70-99 mg/dL) HIGH');
+      expect(hasKannadaScript(result.summaryKn)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      process.env.GEMINI_API_KEY = previousKey;
+      resetModelManagerForTesting();
+    }
+  });
+
+  it('keeps long-report decimal values, units, abnormal flags, and ranges in both summaries and findings', async () => {
+    const reportText = [
+      'Comprehensive Metabolic Panel',
+      ...Array.from({ length: 28 }, (_, index) => `Test ${index + 1}: ${index + 0.1} mmol/L (Reference: 0.0-20.0)`),
+      'HbA1c: 7.25 % (Reference: 4.0-5.6) HIGH',
+      'Vitamin D: 18.6 ng/mL (Reference: 30-100) LOW',
+    ].join('\n');
+
+    const result = await generateReportSummary(reportText, 'Long Report', { language: 'en' });
+    for (const summary of [result.summaryEn, result.summaryKn, result.findings]) {
+      expect(summary).toContain('7.25 %');
+      expect(summary).toContain('18.6 ng/mL');
+      expect(summary).toContain('4.0-5.6');
+      expect(summary).toContain('30-100');
+    }
+    expect(result.summaryKn).toMatch(/ವರದಿ|ವೈದ್ಯರೊಂದಿಗೆ/);
+    expect(result.findings).toContain('Vitamin D: 18.6 ng/mL (Reference: 30-100) LOW');
   });
 
   it('9. Retains selected language in persisted conversation history and session list', async () => {

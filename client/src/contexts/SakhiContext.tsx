@@ -67,6 +67,8 @@ export interface SakhiReportContextData {
   reportDate?: string;
   extractedText?: string;
   aiSummary?: string;
+  aiSummaryEn?: string;
+  aiSummaryKn?: string;
   findings?: string;
 }
 
@@ -602,6 +604,37 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const executeSendMessageRef = useRef<((msg: string, ctx?: SakhiActiveContext) => Promise<void>) | null>(null);
+  const pendingAppointmentNavigationRef = useRef(false);
+
+  const navigateToClinicMap = useCallback(
+    (selectedClinicId?: string, selectedClinic?: DiscoveredClinic) => {
+      const clinicLocation = discoveryResult?.location;
+      setIsOpen(false);
+      navigate('/patient/clinic-map', {
+        state: {
+          initialResult: discoveryResult,
+          initialClinic: selectedClinic,
+          initialCoords:
+            clinicLocation?.source === 'geolocation'
+              ? { lat: clinicLocation.lat, lng: clinicLocation.lng }
+              : null,
+          initialLocationLabel: clinicLocation?.label,
+          initialManualQuery: clinicLocation?.source === 'manual' ? clinicLocation.label : '',
+          initialLocationMode: clinicLocation?.source || 'geolocation',
+          initialSpecialty:
+            discoveryResult?.specialty ||
+            selectedClinic?.specialization ||
+            sessionMemoryRef.current.discoveryState?.identifiedSpecialty,
+          initialSymptoms:
+            locationPromptMeta?.symptoms || sessionMemoryRef.current.discoveryState?.symptoms || '',
+          initialTravelMode: discoveryResult?.travelMode,
+          initialSelectedClinicId: selectedClinicId,
+          language: languageRef.current,
+        },
+      });
+    },
+    [discoveryResult, locationPromptMeta, navigate]
+  );
 
   const executeSendMessage = useCallback(
     async (messageText: string, overrideContext?: SakhiActiveContext) => {
@@ -614,6 +647,21 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         text: trimmed,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
+
+      if (
+        pendingAppointmentNavigationRef.current &&
+        /^(yes|yeah|yep|sure|ok|okay|go ahead|do it|open it|proceed|please do|haudu|howdu|ಹೌದು(?:\s*(?:ತೆರೆಯಿರಿ|ಮುಂದುವರಿಸಿ))?|ಸರಿ|ಖಂಡಿತ)[\!\.,\s]*$/i.test(
+          trimmed
+        )
+      ) {
+        pendingAppointmentNavigationRef.current = false;
+        setMessages(prev => [...prev, userMsg]);
+        navigateToClinicMap();
+        return;
+      }
+      if (pendingAppointmentNavigationRef.current && /^(no|nope|cancel|stop|no thanks|beda|illa|ಬೇಡ|ಇಲ್ಲ|ರದ್ದು)[\!\.,\s]*$/i.test(trimmed)) {
+        pendingAppointmentNavigationRef.current = false;
+      }
 
       // Handle explicit spoken/typed confirmation or cancellation for active pendingAction
       const activePending = pendingActionRef.current;
@@ -679,6 +727,8 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             reportDate: effectiveContext.reportDate,
             extractedText: effectiveContext.extractedText,
             aiSummary: effectiveContext.aiSummary,
+            aiSummaryEn: effectiveContext.aiSummaryEn,
+            aiSummaryKn: effectiveContext.aiSummaryKn,
             findings: effectiveContext.findings,
           };
         } else if (effectiveContext?.type === 'consultation') {
@@ -709,6 +759,15 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         let extraStatusNote = '';
         let spokenLangOverride: 'en' | 'kn' | null = null;
+        if (
+          /\b(?:can|may|shall|should|would)\b.{0,80}\b(?:open|navigate|go\s+to)\b.{0,50}\b(?:appointment|booking)\s+page\b/i.test(
+            res.data?.reply || ''
+          ) ||
+          /(?:ಅಪಾಯಿಂಟ್[\u200c\u200d]?ಮೆಂಟ್|ಅಪಾಯಿಂಟ್ಮೆಂಟ್|ಬುಕ್ಕಿಂಗ್).{0,40}(?:ಪುಟ|ಪೇಜ್).{0,30}(?:ತೆರೆಯ|ಹೋಗ|ಬೇಕಾ)/i.test(res.data?.reply || '') ||
+          /\b(?:appointment|booking)\s+page\b.{0,50}\b(?:madla|maadla|bekaa|open|navigate)\b/i.test(res.data?.reply || '')
+        ) {
+          pendingAppointmentNavigationRef.current = true;
+        }
         const returnedActions: any[] = Array.isArray(res.data?.actions) ? res.data.actions : [];
 
         for (const act of returnedActions) {
@@ -766,7 +825,10 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         }
 
-        const activeResponseLang = spokenLangOverride || (res.data?.language === 'kn' ? 'kn' : requestLang);
+        const responseLanguage = res.data?.language;
+        const activeResponseLang =
+          spokenLangOverride ||
+          (responseLanguage === 'kn' || responseLanguage === 'en' ? responseLanguage : requestLang);
         const replyText =
           (res.data?.reply ||
             (activeResponseLang === 'kn'
@@ -821,6 +883,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       confirmPendingAction,
       cancelPendingAction,
       selectDisambiguatedContact,
+      navigateToClinicMap,
     ]
   );
 
@@ -1218,6 +1281,7 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const clearDiscovery = useCallback(() => {
+    pendingAppointmentNavigationRef.current = false;
     setShowLocationPrompt(false);
     setLocationPromptMeta(null);
     setDiscoveryResult(null);
@@ -1274,7 +1338,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               appendSakhiMessage(res.data.reply, true);
             }
           } catch (err: any) {
-            setDiscoveryError(err?.message || 'Failed to search nearby clinics.');
+            setDiscoveryError(
+              isKn
+                ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+                : err?.message || 'Failed to search nearby clinics.'
+            );
           } finally {
             setIsDiscoveryLoading(false);
           }
@@ -1335,10 +1403,19 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setDiscoveryResult(discAct.payload);
           if (res.data?.reply) appendSakhiMessage(res.data.reply, true);
         } else {
-          setDiscoveryError(res.data?.reply || 'Location not found. Try a nearby locality or 6-digit PIN code.');
+          setDiscoveryError(
+            res.data?.reply ||
+              (isKn
+                ? 'ಸ್ಥಳ ಪತ್ತೆಯಾಗಲಿಲ್ಲ. ಹತ್ತಿರದ ಪ್ರದೇಶ ಅಥವಾ 6 ಅಂಕಿಯ ಪಿನ್ ಕೋಡ್ ಪ್ರಯತ್ನಿಸಿ.'
+                : 'Location not found. Try a nearby locality or 6-digit PIN code.')
+          );
         }
       } catch (err: any) {
-        setDiscoveryError(err?.message || 'Could not search clinics for that location.');
+        setDiscoveryError(
+          isKn
+            ? 'ಆ ಸ್ಥಳದ ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗಲಿಲ್ಲ. ಬೇರೆ ಪ್ರದೇಶವನ್ನು ಪ್ರಯತ್ನಿಸಿ.'
+            : err?.message || 'Could not search clinics for that location.'
+        );
       } finally {
         setIsDiscoveryLoading(false);
       }
@@ -1367,7 +1444,11 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setDiscoveryResult(res.data);
         }
       } catch (err: any) {
-        setDiscoveryError(err?.message || 'Failed to recalculate travel times.');
+        setDiscoveryError(
+          languageRef.current === 'kn'
+            ? 'ಪ್ರಯಾಣದ ಸಮಯವನ್ನು ಮರು ಲೆಕ್ಕಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'
+            : err?.message || 'Failed to recalculate travel times.'
+        );
       } finally {
         setIsDiscoveryLoading(false);
       }
@@ -1375,9 +1456,13 @@ export const SakhiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [discoveryResult]
   );
 
-  const openBookingForClinic = useCallback((clinic: DiscoveredClinic) => {
-    setSelectedBookingClinic(clinic);
-  }, []);
+  const openBookingForClinic = useCallback(
+    (clinic: DiscoveredClinic) => {
+      navigateToClinicMap(clinic.id, clinic);
+      setSelectedBookingClinic(null);
+    },
+    [discoveryResult, navigateToClinicMap]
+  );
 
   const closeBookingModal = useCallback(() => {
     setSelectedBookingClinic(null);

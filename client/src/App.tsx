@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AccessibilityProvider } from './contexts/AccessibilityContext';
 import { SakhiProvider } from './contexts/SakhiContext';
@@ -48,6 +48,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRole?: string
   allowedRole,
 }) => {
   const { user, isLoading, isAuthenticated } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -61,7 +62,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRole?: string
   }
 
   if (!isAuthenticated || !user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
   if (allowedRole && user.activeRole !== allowedRole) {

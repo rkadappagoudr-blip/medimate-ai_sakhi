@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { api } from '../services/api';
 import { useAuth } from './AuthContext';
 import type { AccessibilityPreferences } from '../../../shared/types';
+import { plainSakhiText } from '@shared/sakhiFormatting';
 
 interface AccessibilityContextType {
   preferences: AccessibilityPreferences;
@@ -179,12 +180,11 @@ export const AccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     // Strip Markdown and common decorative emojis for clean, natural speech pronunciation
-    const cleanSpeechText = text
-      .replace(/[*_#`~]/g, '')
+    const cleanSpeechText = plainSakhiText(text)
       .replace(/https?:\/\/\S+/g, '')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
-      .replace(/\s{2,}/g, ' ')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
 
     if (!cleanSpeechText) {

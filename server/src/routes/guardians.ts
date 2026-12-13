@@ -340,6 +340,8 @@ router.get('/patient/:userId/records', authenticateToken, (req: Request, res: Re
           reportName: r.report_name,
           category: r.category,
           aiSummary: r.ai_summary,
+          aiSummaryEn: r.ai_summary,
+          aiSummaryKn: r.ai_summary_kn,
           reportDate: r.report_date
         })),
         medications: meds.map(m => ({

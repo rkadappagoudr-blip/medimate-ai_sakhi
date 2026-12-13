@@ -149,6 +149,8 @@ export interface MedicalReport {
   uploadDate: string;
   extractedText?: string;
   aiSummary?: string;
+  aiSummaryEn?: string;
+  aiSummaryKn?: string;
   findings?: string;
   processingStatus: ProcessingStatus;
   createdAt: string;

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Users, FileCheck2, Pill, Calendar, Heart, Shield, AlertCircle } from 'lucide-react';
 import { api } from '../../services/api';
+import { SakhiFormattedText } from '../../components/sakhi/SakhiFormattedText';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -177,10 +178,18 @@ export const GuardianPatientRecordsPage: React.FC = () => {
                       <h4 className="text-sm font-bold text-midnight-950">{r.reportName}</h4>
                       <Badge variant="neutral">{r.category}</Badge>
                     </div>
-                    {r.aiSummary && (
-                      <div className="p-3.5 rounded-2xl bg-teal-50/50 border border-teal-200 text-xs text-midnight-800 leading-relaxed">
-                        <span className="font-bold text-teal-950 block mb-1">AI Summary:</span>
-                        {r.aiSummary}
+                    {(r.aiSummaryEn || r.aiSummary || r.aiSummaryKn) && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-midnight-800 leading-relaxed">
+                        <div className="p-3.5 rounded-2xl bg-[#F4F9FD] border border-[#D7EBFB]">
+                          <span className="font-bold text-[#0D47A1] block mb-1">English summary</span>
+                          <SakhiFormattedText text={r.aiSummaryEn || r.aiSummary || ''} />
+                        </div>
+                        {r.aiSummaryKn && (
+                          <div className="p-3.5 rounded-2xl bg-teal-50/50 border border-teal-200">
+                            <span className="font-bold text-teal-950 block mb-1">ಕನ್ನಡ ಸಾರಾಂಶ</span>
+                            <SakhiFormattedText text={r.aiSummaryKn} />
+                          </div>
+                        )}
                       </div>
                     )}
                     <div className="text-[11px] text-midnight-400">Date: {r.reportDate}</div>

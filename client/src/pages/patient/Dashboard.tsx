@@ -24,6 +24,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { SakhiFormattedText } from '../../components/sakhi/SakhiFormattedText';
 import { api } from '../../services/api';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -437,10 +438,21 @@ export const PatientDashboard: React.FC = () => {
                         {rep.processingStatus === 'completed' ? '✓ AI Analyzed' : rep.processingStatus}
                       </Badge>
                     </div>
-                    {rep.aiSummary ? (
-                      <p className="text-xs text-[#546E7A] mt-1.5 line-clamp-2 font-medium leading-relaxed">{rep.aiSummary}</p>
+                    {rep.aiSummaryEn || rep.aiSummary ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+                        <p className="text-xs text-[#546E7A] line-clamp-2 font-medium leading-relaxed">
+                          <span className="font-bold text-[#1976D2]">EN: </span>
+                          <SakhiFormattedText text={rep.aiSummaryEn || rep.aiSummary} />
+                        </p>
+                        {rep.aiSummaryKn && (
+                          <p className="text-xs text-[#546E7A] line-clamp-2 font-medium leading-relaxed">
+                            <span className="font-bold text-teal-700">ಕನ್ನಡ: </span>
+                            <SakhiFormattedText text={rep.aiSummaryKn} />
+                          </p>
+                        )}
+                      </div>
                     ) : (
-                      <p className="text-xs text-[#546E7A] mt-1.5 italic">Processing AI summary...</p>
+                      <p className="text-xs text-[#546E7A] mt-1.5 italic">Processing English and Kannada summaries...</p>
                     )}
                   </div>
                 ))}

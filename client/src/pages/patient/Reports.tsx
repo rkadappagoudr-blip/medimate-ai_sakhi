@@ -3,11 +3,16 @@ import { FileCheck2, Upload, Volume2, VolumeX, Sparkles, AlertCircle, RefreshCw,
 import { api } from '../../services/api';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
 import { useSakhi } from '../../contexts/SakhiContext';
+import { SakhiFormattedText } from '../../components/sakhi/SakhiFormattedText';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { Badge } from '../../components/ui/Badge';
+
+function englishReportSummary(report: any): string {
+  return report.aiSummaryEn || report.aiSummary || '';
+}
 
 export const ReportsPage: React.FC = () => {
   const [reports, setReports] = useState<any[]>([]);
@@ -23,7 +28,7 @@ export const ReportsPage: React.FC = () => {
   const [uploadError, setUploadError] = useState('');
 
   const { speak, pauseSpeaking, resumeSpeaking, stopSpeaking, isSpeaking, isPaused } = useAccessibility();
-  const { openSakhi } = useSakhi();
+  const { openSakhi, language } = useSakhi();
   const [activeReadingReportId, setActiveReadingReportId] = useState<string | null>(null);
   const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
 
@@ -105,16 +110,21 @@ export const ReportsPage: React.FC = () => {
         reportDate: report.reportDate,
         extractedText: report.extractedText,
         aiSummary: report.aiSummary,
+        aiSummaryEn: report.aiSummaryEn || report.aiSummary,
+        aiSummaryKn: report.aiSummaryKn,
         findings: report.findings,
       },
-      initialPrompt: `Please explain my "${report.reportName}" report in simple English, highlight any values outside the reference range, and explain the medical terminology.`,
+      initialPrompt:
+        language === 'kn'
+          ? `ದಯವಿಟ್ಟು "${report.reportName}" ವರದಿಯನ್ನು ಸರಳ ಕನ್ನಡದಲ್ಲಿ ವಿವರಿಸಿ. ವರದಿಯ ಮಿತಿಯ ಹೊರಗಿನ ಮೌಲ್ಯಗಳನ್ನು ತೋರಿಸಿ ಮತ್ತು ವೈದ್ಯಕೀಯ ಪದಗಳನ್ನು ವಿವರಿಸಿ.`
+          : `Please explain my "${report.reportName}" report in simple English, highlight any values outside the reference range, and explain the medical terminology.`,
     });
   };
 
   const handleReanalyze = async (report: any) => {
     setReanalyzingId(report.id);
     try {
-      const res = await api.summarizeReport(report.id);
+      const res = await api.summarizeReport(report.id, language);
       if (res.success && res.data) {
         setReports(prev =>
           prev.map(r =>
@@ -122,6 +132,8 @@ export const ReportsPage: React.FC = () => {
               ? {
                   ...r,
                   aiSummary: res.data.aiSummary,
+                  aiSummaryEn: res.data.aiSummaryEn,
+                  aiSummaryKn: res.data.aiSummaryKn,
                   findings: res.data.findings,
                   extractedText: res.data.extractedText ?? r.extractedText,
                   processingStatus: 'completed',
@@ -135,6 +147,8 @@ export const ReportsPage: React.FC = () => {
               ? {
                   ...prev,
                   aiSummary: res.data.aiSummary,
+                  aiSummaryEn: res.data.aiSummaryEn,
+                  aiSummaryKn: res.data.aiSummaryKn,
                   findings: res.data.findings,
                   extractedText: res.data.extractedText ?? prev.extractedText,
                   processingStatus: 'completed',
@@ -233,7 +247,7 @@ export const ReportsPage: React.FC = () => {
                     <span className="flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-[#26A69A]" /> Sakhi AI Clinical Summary
                     </span>
-                    {rep.aiSummary && (
+                    {(englishReportSummary(rep) || rep.aiSummaryKn) && (
                       <div className="flex items-center gap-1">
                         {activeReadingReportId === rep.id && (isSpeaking || isPaused) ? (
                           <>
@@ -269,7 +283,12 @@ export const ReportsPage: React.FC = () => {
                           <button
                             onClick={() => {
                               setActiveReadingReportId(rep.id);
-                              speak(rep.aiSummary);
+                              speak(
+                                language === 'kn'
+                                  ? rep.aiSummaryKn || englishReportSummary(rep)
+                                  : englishReportSummary(rep) || rep.aiSummaryKn,
+                                language === 'kn' && rep.aiSummaryKn ? 'kn' : 'en'
+                              );
                             }}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50 text-teal-800 text-[11px] font-semibold hover:bg-teal-100 transition-colors"
                             title="Read summary aloud"
@@ -281,14 +300,39 @@ export const ReportsPage: React.FC = () => {
                     )}
                   </div>
 
-                  <p className="text-xs text-midnight-800 leading-relaxed whitespace-pre-line">
-                    {rep.aiSummary || 'Extracting clinical text and generating plain-language summary...'}
-                  </p>
+                  {englishReportSummary(rep) || rep.aiSummaryKn ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <section className="rounded-xl border border-[#D7EBFB] bg-white p-3 space-y-1.5">
+                        <h4 className="text-[11px] uppercase tracking-wide font-bold text-[#1976D2]">English summary</h4>
+                        <div className="text-xs text-midnight-800 leading-relaxed whitespace-pre-line">
+                          <SakhiFormattedText text={englishReportSummary(rep) || 'English summary is not available yet.'} />
+                        </div>
+                      </section>
+                      <section className="rounded-xl border border-teal-200 bg-teal-50/40 p-3 space-y-1.5">
+                        <h4 className="text-[11px] uppercase tracking-wide font-bold text-teal-800">ಕನ್ನಡ ಸಾರಾಂಶ</h4>
+                        <div className="text-xs text-midnight-800 leading-relaxed whitespace-pre-line">
+                          {rep.aiSummaryKn ? (
+                            <SakhiFormattedText text={rep.aiSummaryKn} />
+                          ) : (
+                            <span className="text-midnight-500">
+                              Kannada summary is not available for this older report. Use Re-analyze to generate both languages.
+                            </span>
+                          )}
+                        </div>
+                      </section>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-midnight-600 leading-relaxed">
+                      Extracting clinical text and generating English and Kannada summaries...
+                    </p>
+                  )}
 
                   {rep.findings && (
                     <div className="pt-2 border-t border-midnight-100 text-xs">
                       <span className="font-semibold text-midnight-900 block mb-1">Extracted Values & Key Findings:</span>
-                      <span className="text-midnight-700 whitespace-pre-line">{rep.findings}</span>
+                      <span className="text-midnight-700 whitespace-pre-line">
+                        <SakhiFormattedText text={rep.findings} />
+                      </span>
                     </div>
                   )}
 
@@ -416,8 +460,21 @@ export const ReportsPage: React.FC = () => {
 
             <div>
               <h5 className="font-bold text-midnight-950 mb-1">AI Plain-Language Summary:</h5>
-              <div className="p-3 rounded-xl bg-teal-50/50 border border-teal-200 text-midnight-800 leading-relaxed whitespace-pre-wrap">
-                {selectedReport.aiSummary || 'Summary in progress'}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <section className="p-3 rounded-xl bg-[#F4F9FD] border border-[#D7EBFB] text-midnight-800 leading-relaxed whitespace-pre-wrap">
+                  <h5 className="font-bold text-[#0D47A1] mb-1">English summary</h5>
+                  <SakhiFormattedText text={englishReportSummary(selectedReport) || 'Summary in progress'} />
+                </section>
+                <section className="p-3 rounded-xl bg-teal-50/50 border border-teal-200 text-midnight-800 leading-relaxed whitespace-pre-wrap">
+                  <h5 className="font-bold text-teal-900 mb-1">ಕನ್ನಡ ಸಾರಾಂಶ</h5>
+                  {selectedReport.aiSummaryKn ? (
+                    <SakhiFormattedText text={selectedReport.aiSummaryKn} />
+                  ) : (
+                    <span className="text-midnight-500">
+                      Kannada summary is not available for this older report. Use Re-analyze to generate both languages.
+                    </span>
+                  )}
+                </section>
               </div>
             </div>
 
@@ -483,7 +540,14 @@ export const ReportsPage: React.FC = () => {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => speak(selectedReport.aiSummary || selectedReport.reportName)}
+                    onClick={() =>
+                      speak(
+                        language === 'kn'
+                          ? selectedReport.aiSummaryKn || englishReportSummary(selectedReport) || selectedReport.reportName
+                          : englishReportSummary(selectedReport) || selectedReport.aiSummaryKn || selectedReport.reportName,
+                        language === 'kn' && selectedReport.aiSummaryKn ? 'kn' : 'en'
+                      )
+                    }
                     icon={<Volume2 className="w-4 h-4" />}
                   >
                     Listen (Read Aloud)

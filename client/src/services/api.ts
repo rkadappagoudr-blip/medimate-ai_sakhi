@@ -107,7 +107,11 @@ export const api = {
   getReports: () => request<any>('/reports'),
   getReport: (id: string) => request<any>(`/reports/${id}`),
   uploadReport: (formData: FormData) => request<any>('/reports/upload', { method: 'POST', body: formData }),
-  summarizeReport: (id: string) => request<any>(`/reports/${id}/summarize`, { method: 'POST' }),
+  summarizeReport: (id: string, language: 'en' | 'kn' = 'en') =>
+    request<any>(`/reports/${id}/summarize`, {
+      method: 'POST',
+      body: JSON.stringify({ language }),
+    }),
   deleteReport: (id: string) => request<any>(`/reports/${id}`, { method: 'DELETE' }),
 
   // Medications

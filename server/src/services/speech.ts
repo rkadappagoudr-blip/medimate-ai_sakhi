@@ -8,6 +8,7 @@ import {
   getGeminiRuntimeConfig,
   shouldUseThinkingConfig,
 } from './geminiModelManager.js';
+import { resolveSakhiLanguage } from './domainGuard.js';
 
 export type TranscriptionErrorCode =
   | 'empty_audio'
@@ -101,7 +102,7 @@ export async function transcribeAudioWithGemini(
   const base64Audio = audioBuffer.toString('base64');
 
   const prompt = `You are a strict verbatim medical Speech-to-Text transcriber.
-Active session language: ${activeLang === 'kn' ? 'Kannada (kn — Kannada script or mixed Kannada-English medical speech; NEVER translate Kannada into English)' : 'English (en — including Indian English accents)'}.
+The selected session language is ${activeLang === 'kn' ? 'Kannada' : 'English'}, but the speaker may use English, Kannada, or a mixture of both. Identify the language actually spoken and transcribe it without translating. Write spoken Kannada in Kannada script and keep English medical terms in English. The Kannada may be colloquial and may contain mixed English medical words.
 
 TASK:
 Transcribe the spoken audio WORD-FOR-WORD as accurately as possible.
@@ -194,7 +195,7 @@ Respond ONLY with valid JSON (no markdown fences):
                 transcript,
                 confidence,
                 unclear,
-                language: activeLang,
+                language: resolveSakhiLanguage(transcript, activeLang),
                 ...(unclear ? { errorCode: (!transcript ? 'empty_audio' : 'unclear_audio') as TranscriptionErrorCode } : {}),
                 reason: result.reason ? String(result.reason) : undefined,
                 provider: 'gemini_audio',

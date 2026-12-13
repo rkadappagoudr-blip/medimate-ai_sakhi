@@ -22,6 +22,12 @@ interface SpecialtyRule {
 
 const SPECIALTY_RULES: SpecialtyRule[] = [
   {
+    specialty: 'General Surgeon',
+    keywords: /\b(general\s+surgeon|surgeon)\b/i,
+    osmSearchTags: ['general_surgery', 'surgeon', 'hospital', 'clinic'],
+    googleSearchKeyword: 'general surgeon surgical clinic',
+  },
+  {
     specialty: 'Dermatologist',
     keywords: /\b(skin|rash|rashes|acne|pimple|pimples|itch|itching|eczema|psoriasis|hives|fungal|ringworm|hair\s+fall|dandruff|dermatolog|mole|pigmentation|urticaria)\b/i,
     osmSearchTags: ['dermatology', 'skin', 'clinic', 'doctors'],
@@ -44,6 +50,12 @@ const SPECIALTY_RULES: SpecialtyRule[] = [
     keywords: /\b(heart|cardiac|cardiolog|palpitation|palpitations|irregular\s+heartbeat|hypertension|high\s+bp|blood\s+pressure|ecg|cholesterol|angina)\b/i,
     osmSearchTags: ['cardiology', 'heart', 'hospital', 'clinic'],
     googleSearchKeyword: 'cardiologist heart clinic',
+  },
+  {
+    specialty: 'Neurologist',
+    keywords: /\b(neurologist|neurology|seizure|epilepsy|migraine|parkinson|multiple\s+sclerosis|nerve\s+disorder)\b/i,
+    osmSearchTags: ['neurology', 'neurologist', 'hospital', 'clinic'],
+    googleSearchKeyword: 'neurologist neurology clinic',
   },
   {
     specialty: 'Orthopedic Specialist',
