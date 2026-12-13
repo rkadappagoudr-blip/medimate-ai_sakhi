@@ -165,6 +165,7 @@ export function useSakhiVoice({
 
   const isSpeakingRef = useRef<boolean>(isSpeaking);
   const prevIsSpeakingRef = useRef<boolean>(isSpeaking);
+  const languageRef = useRef<'en' | 'kn'>(language);
   const currentTranscriptRef = useRef<string>('');
   const webSpeechConfidenceRef = useRef<number>(0);
   const hasAlternativesConflictRef = useRef<boolean>(false);
@@ -192,6 +193,10 @@ export function useSakhiVoice({
   useEffect(() => {
     isSpeakingRef.current = isSpeaking;
   }, [isSpeaking]);
+
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
 
   useEffect(() => {
     interactionModeRef.current = interactionMode;
@@ -250,7 +255,11 @@ export function useSakhiVoice({
     setIsSupported(Boolean(SpeechRec || (navigator.mediaDevices && typeof MediaRecorder !== 'undefined')));
 
     if (!window.isSecureContext && window.location.hostname !== 'localhost') {
-      setErrorMessage('Microphone requires HTTPS or localhost. Please open using the secure HTTPS link.');
+      setErrorMessage(
+        languageRef.current === 'kn'
+          ? 'ಮೈಕ್ರೊಫೋನ್ ಬಳಸಲು HTTPS ಅಥವಾ localhost ಅಗತ್ಯವಿದೆ. ದಯವಿಟ್ಟು ಸುರಕ್ಷಿತ HTTPS ಲಿಂಕ್ ಬಳಸಿ.'
+          : 'Microphone requires HTTPS or localhost. Please open using the secure HTTPS link.'
+      );
       setPermissionState('unsupported');
       permissionStateRef.current = 'unsupported';
       setMicInitStatus('failed');
@@ -299,8 +308,13 @@ export function useSakhiVoice({
   }, []);
 
   const requestMicPermission = useCallback(async (): Promise<boolean> => {
+    const isKn = languageRef.current === 'kn';
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setErrorMessage('Audio recording is not supported in this browser environment.');
+      setErrorMessage(
+        isKn
+          ? 'ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಆಡಿಯೋ ರೆಕಾರ್ಡಿಂಗ್ ಬೆಂಬಲಿತವಾಗಿಲ್ಲ.'
+          : 'Audio recording is not supported in this browser environment.'
+      );
       setPermissionState('unsupported');
       permissionStateRef.current = 'unsupported';
       setMicInitStatus('failed');
@@ -325,11 +339,21 @@ export function useSakhiVoice({
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         setPermissionState('denied');
         permissionStateRef.current = 'denied';
-        setErrorMessage('Microphone blocked. Please tap the lock/tune icon in your browser address bar and allow Microphone.');
+        setErrorMessage(
+          isKn
+            ? 'ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಯನ್ನು ತಡೆಯಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಬ್ರೌಸರ್ ಸೆಟ್ಟಿಂಗ್ಸ್‌ನಲ್ಲಿ ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಸಿ.'
+            : 'Microphone blocked. Please tap the lock/tune icon in your browser address bar and allow Microphone.'
+        );
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        setErrorMessage('No microphone was detected on this device.');
+        setErrorMessage(
+          isKn ? 'ಈ ಸಾಧನದಲ್ಲಿ ಮೈಕ್ರೊಫೋನ್ ಕಂಡುಬಂದಿಲ್ಲ.' : 'No microphone was detected on this device.'
+        );
       } else {
-        setErrorMessage(`Microphone error: ${err.message || 'Cannot access audio input.'}`);
+        setErrorMessage(
+          isKn
+            ? `ಮೈಕ್ರೊಫೋನ್ ದೋಷ: ${err.message || 'ಆಡಿಯೋ ಇನ್‌ಪುಟ್ ಪ್ರವೇಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'}`
+            : `Microphone error: ${err.message || 'Cannot access audio input.'}`
+        );
       }
       setMicInitStatus('failed');
       managerRef.current.transition('ERROR', 'mic_permission_denied', {
@@ -558,21 +582,28 @@ export function useSakhiVoice({
         return;
       }
 
+      const activeLang = languageRef.current;
+      const isKn = activeLang === 'kn';
       let finalTranscript = webTranscript;
       let finalConfidence = webConfidence || 0.88;
       let provider: 'gemini_audio' | 'web_speech_fallback' = 'web_speech_fallback';
-      let unclearDetected = false;
+      let sttErrorCode: 'empty_audio' | 'unclear_audio' | 'unsupported_audio' | 'provider_unavailable' | null = null;
+      let sttReason: string | undefined;
 
       // Verification Layer: Gemini Audio STT when Web Speech is empty, low-confidence, or conflicted
       if (audioBlob && audioBlob.size > 2200) {
         try {
-          const sttRes = await api.transcribeSakhiAudio(audioBlob, language);
+          const sttRes = await api.transcribeSakhiAudio(audioBlob, activeLang);
           if (!mgr.isSessionCurrent(sessionId)) return;
 
           const stt = sttRes?.data;
+          if (stt) {
+            sttErrorCode = stt.errorCode || null;
+            sttReason = stt.reason;
+          }
           if (stt && stt.provider === 'gemini_audio') {
             if (stt.unclear || !stt.transcript || Number(stt.confidence) < 0.65) {
-              unclearDetected = true;
+              sttErrorCode = stt.errorCode || (!stt.transcript ? 'empty_audio' : 'unclear_audio');
             } else {
               const verifiedText = String(stt.transcript).trim();
               if (
@@ -583,7 +614,9 @@ export function useSakhiVoice({
                 mgr.transition('IDLE', 'polarity_conflict_clarification', { force: true, sessionMode: 'none' });
                 syncStateUI();
                 onTranscriptUnclearRef.current?.(
-                  `I want to make sure I heard your symptoms accurately. Did you say: "${verifiedText}"? Could you please confirm or repeat that?`
+                  isKn
+                    ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳನ್ನು ಸರಿಯಾಗಿ ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು ಖಚಿತಪಡಿಸಿಕೊಳ್ಳುತ್ತಿದ್ದೇನೆ. ನೀವು "${verifiedText}" ಎಂದು ಹೇಳಿದಿರಾ? ದಯವಿಟ್ಟು ದೃಢೀಕರಿಸಿ ಅಥವಾ ಮತ್ತೊಮ್ಮೆ ಹೇಳಿ.`
+                    : `I want to make sure I heard your symptoms accurately. Did you say: "${verifiedText}"? Could you please confirm or repeat that?`
                 );
                 scheduleWakeWordRecovery(450);
                 return;
@@ -591,18 +624,56 @@ export function useSakhiVoice({
               finalTranscript = verifiedText;
               finalConfidence = Number(stt.confidence) || 0.9;
               provider = 'gemini_audio';
+              sttErrorCode = null;
             }
+          } else if (stt && stt.provider === 'unavailable') {
+            sttErrorCode = stt.errorCode || 'provider_unavailable';
           }
         } catch (err: any) {
+          sttErrorCode = 'provider_unavailable';
           devLog('transcribe_fallback_web_speech', { error: err?.message });
         }
       }
 
-      if (unclearDetected && (!webTranscript || (webConfidence > 0 && webConfidence < 0.72))) {
-        mgr.transition('IDLE', 'stt_unclear', { force: true, sessionMode: 'none' });
+      if (sttErrorCode === 'unsupported_audio' && !webTranscript) {
+        mgr.transition('IDLE', 'stt_unsupported_audio', { force: true, sessionMode: 'none' });
         syncStateUI();
         onTranscriptUnclearRef.current?.(
-          "Sorry, I didn't catch that properly. Could you please repeat what you said?"
+          sttReason ||
+            (isKn
+              ? 'ಈ ಆಡಿಯೋ ಫಾರ್ಮ್ಯಾಟ್ ಬೆಂಬಲಿತವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೈಕ್ರೊಫೋನ್ ಮೂಲಕ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ.'
+              : 'This audio format is not supported. Please speak using your microphone or type your message.')
+        );
+        scheduleWakeWordRecovery(450);
+        return;
+      }
+
+      if (sttErrorCode === 'provider_unavailable' && !webTranscript) {
+        mgr.transition('IDLE', 'stt_provider_unavailable', { force: true, sessionMode: 'none' });
+        syncStateUI();
+        onTranscriptUnclearRef.current?.(
+          isKn
+            ? 'ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ಸೇವೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಸ್ಪಷ್ಟವಾಗಿ ಮಾತನಾಡಿ ಅಥವಾ ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.'
+            : 'Voice transcription service is currently unavailable. Please speak again clearly or type your message below.'
+        );
+        scheduleWakeWordRecovery(450);
+        return;
+      }
+
+      if (
+        (sttErrorCode === 'unclear_audio' || sttErrorCode === 'empty_audio') &&
+        (!webTranscript || (webConfidence > 0 && webConfidence < 0.72))
+      ) {
+        mgr.transition('IDLE', `stt_${sttErrorCode}`, { force: true, sessionMode: 'none' });
+        syncStateUI();
+        onTranscriptUnclearRef.current?.(
+          sttErrorCode === 'empty_audio'
+            ? isKn
+              ? 'ಧ್ವನಿ ಕೇಳಿಸಲಿಲ್ಲ ಅಥವಾ ರೆಕಾರ್ಡಿಂಗ್ ತುಂಬಾ ಚಿಕ್ಕದಾಗಿತ್ತು. ದಯವಿಟ್ಟು ಮೈಕ್ರೊಫೋನ್ ಹತ್ತಿರ ಸ್ಪಷ್ಟವಾಗಿ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ.'
+              : "I didn't hear any speech. Please speak closer to your microphone or type your message."
+            : isKn
+            ? 'ಕ್ಷಮಿಸಿ, ನಿಮ್ಮ ಮಾತು ಸ್ಪಷ್ಟವಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಆರೋಗ್ಯ ಪ್ರಶ್ನೆಯನ್ನು ಮತ್ತೊಮ್ಮೆ ನಿಧಾನವಾಗಿ ಹೇಳಿ.'
+            : "Sorry, I couldn't hear that clearly. Could you please repeat what you said?"
         );
         scheduleWakeWordRecovery(450);
         return;
@@ -612,7 +683,9 @@ export function useSakhiVoice({
         mgr.transition('IDLE', 'stt_empty', { force: true, sessionMode: 'none' });
         syncStateUI();
         onTranscriptUnclearRef.current?.(
-          "Sorry, I didn't catch that properly. Could you please repeat what you said?"
+          isKn
+            ? 'ಕ್ಷಮಿಸಿ, ಧ್ವನಿ ಸ್ಪಷ್ಟವಾಗಿ ದಾಖಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಮಾತನಾಡಿ ಅಥವಾ ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.'
+            : "Sorry, I didn't hear any clear speech. Could you please repeat or type your message?"
         );
         scheduleWakeWordRecovery(450);
         return;
@@ -625,7 +698,9 @@ export function useSakhiVoice({
         mgr.transition('IDLE', 'stt_low_confidence', { force: true, sessionMode: 'none' });
         syncStateUI();
         onTranscriptUnclearRef.current?.(
-          `I wasn't completely sure I caught every word clearly. Did you say: "${finalTranscript}"? Please repeat or confirm.`
+          isKn
+            ? `ನೀವು "${finalTranscript}" ಎಂದು ಹೇಳಿದಿರಾ? ದಯವಿಟ್ಟು ಅದನ್ನು ಖಚಿತಪಡಿಸಿ ಅಥವಾ ಮತ್ತೊಮ್ಮೆ ಹೇಳಿ.`
+            : `I wasn't completely sure I caught every word clearly. Did you say: "${finalTranscript}"? Please repeat or confirm.`
         );
         scheduleWakeWordRecovery(450);
         return;
@@ -737,8 +812,13 @@ export function useSakhiVoice({
     isSubmittedRef.current = false;
 
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const isKn = languageRef.current === 'kn';
     if (!SpeechRec && typeof MediaRecorder === 'undefined') {
-      setErrorMessage('Speech capture is not supported in this browser. Please type your message.');
+      setErrorMessage(
+        isKn
+          ? 'ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ಬೆಂಬಲಿತವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ಟೈಪ್ ಮಾಡಿ.'
+          : 'Speech capture is not supported in this browser. Please type your message.'
+      );
       queryActiveRef.current = false;
       setMicInitStatus('failed');
       mgr.transition('ERROR', 'speech_unsupported', { force: true, error: 'Unsupported browser' });
@@ -770,9 +850,17 @@ export function useSakhiVoice({
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         setPermissionState('denied');
         permissionStateRef.current = 'denied';
-        setErrorMessage('Microphone blocked. Please allow microphone access in Chrome settings.');
+        setErrorMessage(
+          isKn
+            ? 'ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಯನ್ನು ತಡೆಯಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಬ್ರೌಸರ್ ಸೆಟ್ಟಿಂಗ್ಸ್‌ನಲ್ಲಿ ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಸಿ.'
+            : 'Microphone blocked. Please allow microphone access in Chrome settings.'
+        );
       } else {
-        setErrorMessage(`Microphone error: ${err.message || 'Cannot access audio input.'}`);
+        setErrorMessage(
+          isKn
+            ? `ಮೈಕ್ರೊಫೋನ್ ದೋಷ: ${err.message || 'ಆಡಿಯೋ ಇನ್‌ಪುಟ್ ಪ್ರವೇಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'}`
+            : `Microphone error: ${err.message || 'Cannot access audio input.'}`
+        );
       }
       setMicInitStatus('failed');
       mgr.transition('ERROR', 'query_mic_error', { force: true, error: err.message || 'Mic error' });
@@ -903,31 +991,48 @@ export function useSakhiVoice({
       recognition.onerror = (event: any) => {
         if (!mgr.isSessionCurrent(sessionId)) return;
         devLog('query_recognition_error', { error: event.error });
+        const errIsKn = languageRef.current === 'kn';
 
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           queryActiveRef.current = false;
           setPermissionState('denied');
           permissionStateRef.current = 'denied';
           setMicInitStatus('failed');
-          setErrorMessage('Microphone blocked. Please allow microphone in Chrome settings.');
+          setErrorMessage(
+            errIsKn
+              ? 'ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಯನ್ನು ತಡೆಯಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಬ್ರೌಸರ್ ಸೆಟ್ಟಿಂಗ್ಸ್‌ನಲ್ಲಿ ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಸಿ.'
+              : 'Microphone blocked. Please allow microphone in Chrome settings.'
+          );
           stopRecognition();
           mgr.transition('ERROR', 'query_not_allowed', { force: true, error: event.error });
           syncStateUI();
         } else if (event.error === 'audio-capture') {
           queryActiveRef.current = false;
           setMicInitStatus('failed');
-          setErrorMessage('Microphone unavailable or busy in another application.');
+          setErrorMessage(
+            errIsKn
+              ? 'ಮೈಕ್ರೊಫೋನ್ ಲಭ್ಯವಿಲ್ಲ ಅಥವಾ ಬೇರೆ ಅಪ್ಲಿಕೇಶನ್ ಬಳಸುತ್ತಿದೆ.'
+              : 'Microphone unavailable or busy in another application.'
+          );
           stopRecognition();
           mgr.transition('ERROR', 'query_audio_capture', { force: true, error: event.error });
           syncStateUI();
         } else if (event.error === 'network') {
-          setErrorMessage('Speech recognition network error. Capturing audio for backup transcription...');
+          setErrorMessage(
+            errIsKn
+              ? 'ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ನೆಟ್‌ವರ್ಕ್ ದೋಷ. ಬ್ಯಾಕಪ್ ಆಡಿಯೋ ದಾಖಲಿಸಲಾಗುತ್ತಿದೆ...'
+              : 'Speech recognition network error. Capturing audio for backup transcription...'
+          );
         } else if (event.error === 'no-speech') {
           if (!currentTranscriptRef.current && audioChunksRef.current.length === 0) {
-            setErrorMessage('No speech detected. Please speak clearly into your microphone.');
+            setErrorMessage(
+              errIsKn
+                ? 'ಯಾವುದೇ ಧ್ವನಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೈಕ್ರೊಫೋನ್ ಹತ್ತಿರ ಸ್ಪಷ್ಟವಾಗಿ ಮಾತನಾಡಿ.'
+                : 'No speech detected. Please speak clearly into your microphone.'
+            );
           }
         } else if (event.error !== 'aborted') {
-          setErrorMessage(`Audio notice: ${event.error}`);
+          setErrorMessage(errIsKn ? `ಆಡಿಯೋ ಸೂಚನೆ: ${event.error}` : `Audio notice: ${event.error}`);
         }
       };
 
@@ -1106,7 +1211,11 @@ export function useSakhiVoice({
             if (permissionStateRef.current === 'denied') {
               setMicInitStatus('failed');
               setWakeEngineStatus('error');
-              setErrorMessage('Microphone blocked. Allow Microphone in Chrome settings.');
+              setErrorMessage(
+                languageRef.current === 'kn'
+                  ? 'ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಯನ್ನು ತಡೆಯಲಾಗಿದೆ. ಬ್ರೌಸರ್ ಸೆಟ್ಟಿಂಗ್ಸ್‌ನಲ್ಲಿ ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿಸಿ.'
+                  : 'Microphone blocked. Allow Microphone in Chrome settings.'
+              );
               mgr.transition('ERROR', 'wake_permission_denied', { force: true, error: event.error });
             } else {
               // Browser requires a user gesture before auto-arming continuous mic after page reload
@@ -1121,7 +1230,11 @@ export function useSakhiVoice({
             mgr.invalidateCurrentSession();
             setMicInitStatus('failed');
             setWakeEngineStatus('error');
-            setErrorMessage('Microphone is unavailable or in use by another app.');
+            setErrorMessage(
+              languageRef.current === 'kn'
+                ? 'ಮೈಕ್ರೊಫೋನ್ ಲಭ್ಯವಿಲ್ಲ ಅಥವಾ ಬೇರೆ ಅಪ್ಲಿಕೇಶನ್ ಬಳಸುತ್ತಿದೆ.'
+                : 'Microphone is unavailable or in use by another app.'
+            );
             mgr.transition('ERROR', 'wake_audio_capture', { force: true, error: event.error });
             syncStateUI();
           }
@@ -1480,7 +1593,24 @@ export function useSakhiVoice({
         bridge.setListeningLanguage(language);
       } catch {}
     }
-  }, [language]);
+
+    // Restart active wake-word SpeechRecognition so recognition.lang updates immediately to kn-IN / en-IN
+    const mgr = managerRef.current;
+    if (
+      mgr.sessionMode === 'wake' &&
+      mgr.state === 'WAITING_FOR_WAKE_WORD' &&
+      wakeWordEnabledRef.current &&
+      interactionModeRef.current !== 'text_only' &&
+      !isSpeakingRef.current &&
+      !queryActiveRef.current
+    ) {
+      detachAndAbortRecognition();
+      mgr.invalidateCurrentSession();
+      mgr.transition('IDLE', 'language_changed_rearm_wake', { force: true, sessionMode: 'none' });
+      syncStateUI();
+      scheduleWakeWordRecovery(120);
+    }
+  }, [language, detachAndAbortRecognition, scheduleWakeWordRecovery, syncStateUI]);
 
   const toggleWakeWord = async () => {
     const next = !wakeWordEnabled;

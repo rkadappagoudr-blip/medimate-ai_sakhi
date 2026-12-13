@@ -4,6 +4,8 @@
   "description": "MediMate AI - Your Health. Our Priority. An intelligent, accessible, AI-powered healthcare companion.",
   "private": true,
   "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "verify": "node scripts/verify.mjs",
     "dev": "concurrently -n server,client -c blue,green \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "cd server && npx tsx watch src/index.ts",
     "dev:client": "cd client && npx vite --host",

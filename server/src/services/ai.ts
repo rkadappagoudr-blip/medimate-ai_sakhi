@@ -16,6 +16,8 @@ import {
   DomainCategory,
   STRICT_MEDICAL_REJECTION,
   CLARIFICATION_RESPONSE,
+  getStrictMedicalRejection,
+  getClarificationResponse,
 } from './domainGuard.js';
 import type {
   AgentTaskPlan,
@@ -64,7 +66,7 @@ NEVER answer general-purpose non-medical questions (coding, math, jokes, sports,
 4. HEALTHCARE SAFETY:
 - Never claim to be a licensed doctor, never give a definitive diagnosis, never prescribe medication or recommend changing prescribed doses.
 - For serious red-flag symptoms or emergencies, advise calling 112 (India Emergency) or visiting an emergency room immediately.
-- Explain medical terms in simple everyday English (or Kannada when addressed in Kannada) suitable for natural calm voice output (0.85x–1.0x speed).`;
+- Follow the active session language strictly: respond in natural, conversational Kannada (ಕನ್ನಡ) whenever the active session language is Kannada (`kn`), even if the user writes in Romanized Kannada (e.g., "Nange thale novu ide") or mixed Kannada-English, and in clear everyday English whenever the active session language is English (`en`), suitable for calm voice output (0.85x–1.0x speed).`;
 
 /**
  * Checks whether a user message is an unrelated non-healthcare query.
@@ -366,11 +368,18 @@ function runNativeClinicalAgent(
   query: string,
   context?: SakhiChatContext
 ): string {
-  const q = query.toLowerCase();
-  const name = context?.patientName ? context.patientName.split(' ')[0] : 'there';
+  const raw = (query || '').trim();
+  const q = raw.toLowerCase();
+  const name = context?.patientName ? context.patientName.split(' ')[0] : context?.language === 'kn' ? 'ಸ್ನೇಹಿತರೇ' : 'there';
   const isKannada = context?.language === 'kn';
+  const hasHistory = Boolean(context?.history && context.history.length > 0);
+  const recentHistoryText = (context?.history || [])
+    .slice(-4)
+    .map(h => h.text || '')
+    .join(' ')
+    .toLowerCase();
 
-  // 1. EMERGENCY CHECKS
+  // 1. EMERGENCY CHECKS (English + Kannada script + Roman Kannada)
   if (
     q.includes('chest pain') ||
     q.includes('heart attack') ||
@@ -380,20 +389,20 @@ function runNativeClinicalAgent(
     q.includes('unconscious') ||
     q.includes('stroke') ||
     q.includes('paralysis') ||
-    q.includes('heart stroke')
+    q.includes('heart stroke') ||
+    /ಎದೆ\s*ನೋವು|ಉಸಿರಾಟದ\s*ತೊಂದರೆ|ಉಸಿರಾಡಲು\s*ಕಷ್ಟ|ತೀವ್ರ\s*ರಕ್ತಸ್ರಾವ|ಪ್ರಜ್ಞೆ\s*ತಪ್ಪ|ಪಾರ್ಶ್ವವಾಯು/.test(raw) ||
+    /\b(ede\s*novu|usirata|usiradakke|prajne\s*tapp|rakta\s*srava|hritroga)\b/i.test(q)
   ) {
     if (isKannada) {
       return `⚠️ **ತುರ್ತು ವೈದ್ಯಕೀಯ ಎಚ್ಚರಿಕೆ (Emergency Alert)**
 
-ನಮಸ್ಕಾರ ${name}, ನೀವು ತಿಳಿಸಿರುವ ಲಕ್ಷಣಗಳು (ಎದೆ ನೋವು, ಉಸಿರಾಟದ ತೀವ್ರ ತೊಂದರೆ ಅಥವಾ ಪಾರ್ಶ್ವವಾಯು) ತಕ್ಷಣದ ವೈದ್ಯಕೀಯ ಚಿಕಿತ್ಸೆಯ ಅಗತ್ಯವನ್ನು ಸೂಚಿಸುತ್ತವೆ.
+ನಮಸ್ಕಾರ ${name}, ನೀವು ತಿಳಿಸಿರುವ ಲಕ್ಷಣಗಳು (ಎದೆ ನೋವು, ಉಸಿರಾಟದ ತೀವ್ರ ತೊಂದರೆ ಅಥವಾ ಪ್ರಜ್ಞೆ ತಪ್ಪುವ ಸ್ಥಿತಿ) ತಕ್ಷಣದ ವೈದ್ಯಕೀಯ ಚಿಕಿತ್ಸೆಯ ಅಗತ್ಯವನ್ನು ಸೂಚಿಸುತ್ತವೆ.
 
 🚨 **ತಕ್ಷಣವೇ ಕೈಗೊಳ್ಳಬೇಕಾದ ಕ್ರಮಗಳು:**
 1. ತಕ್ಷಣವೇ **112** ಅಥವಾ ನಿಮ್ಮ ಸ್ಥಳೀಯ ಆಂಬ್ಯುಲೆನ್ಸ್ ಸಂಖ್ಯೆಗೆ ಕರೆ ಮಾಡಿ.
 2. ಆರಾಮದಾಯಕ ಭಂಗಿಯಲ್ಲಿ ಕುಳಿತುಕೊಳ್ಳಿ, ಬಿಗಿಯಾದ ಬಟ್ಟೆಗಳನ್ನು ಸಡಿಲಗೊಳಿಸಿ.
 3. ಒಬ್ಬರೇ ಇರಬೇಡಿ, ಮನೆಯವರು ಅಥವಾ ನೆರೆಹೊರೆಯವರಿಗೆ ತಿಳಿಸಿ.
-4. ವೈದ್ಯರ ಸಲಹೆಯಿಲ್ಲದೆ ನೀವೇ ವಾಹನ ಚಲಾಯಿಸಬೇಡಿ.
-
-ನಾವು ನಿಮ್ಮ ಸುರಕ್ಷತೆಗೆ ಮೊದಲ ಆದ್ಯತೆ ನೀಡುತ್ತೇವೆ. ದಯವಿಟ್ಟು ತಕ್ಷಣವೇ ತುರ್ತು ಕೋಣೆಗೆ (Emergency Room) ತೆರಳಿ.`;
+4. ನೀವೇ ವಾಹನ ಚಲಾಯಿಸದೆ ಹತ್ತಿರದ ತುರ್ತು ಚಿಕಿತ್ಸಾ ಘಟಕಕ್ಕೆ (Emergency Room) ತಕ್ಷಣ ತೆರಳಿ.`;
     }
 
     return `⚠️ **URGENT MEDICAL ATTENTION REQUIRED**
@@ -412,23 +421,25 @@ Your safety is our absolute priority. Please reach the nearest emergency care fa
   // 2. BLOOD PRESSURE & HYPERTENSION
   if (
     q.includes('blood pressure') ||
-    q.includes('bp') ||
+    /\bbp\b/.test(q) ||
     q.includes('hypertension') ||
     q.includes('high bp') ||
-    q.includes('low bp')
+    q.includes('low bp') ||
+    /ರಕ್ತದೊತ್ತಡ|ಬಿಪಿ/.test(raw) ||
+    /\b(rakta\s*ottada)\b/i.test(q)
   ) {
     if (isKannada) {
-      return `🩺 **ರಕ್ತದೊತ್ತಡ (Blood Pressure) ನಿರ್ವಹಣೆ ಕುರಿತು Sakhi ಮಾರ್ಗದರ್ಶನ**
+      return `🩺 **ರಕ್ತದೊತ್ತಡ (Blood Pressure) ನಿರ್ವಹಣೆ ಕುರಿತು ಸಖಿ ಮಾರ್ಗದರ್ಶನ**
 
-ನಮಸ್ಕಾರ ${name}! ಸಾಮಾನ್ಯ ರಕ್ತದೊತ್ತಡವು 120/80 mmHg ಆಸುಪಾಸಿನಲ್ಲಿರಬೇಕು.
+ನಮಸ್ಕಾರ ${name}! ಸಾಮಾನ್ಯ ರಕ್ತದೊತ್ತಡವು ಸುಮಾರು 120/80 mmHg ಆಸುಪಾಸಿನಲ್ಲಿರುತ್ತದೆ.
 
-💡 **ಆರೋಗ್ಯಕರ ಸಲಹೆಗಳು:**
-- **ಉಪ್ಪಿನ ಪ್ರಮಾಣ ಕಡಿಮೆ ಮಾಡಿ:** ಆಹಾರದಲ್ಲಿ ದಿನಕ್ಕೆ ಒಂದು ಚಮಚಕ್ಕಿಂತ (5g) ಕಡಿಮೆ ಉಪ್ಪು ಬಳಸಿ.
-- **ನಿಯಮಿತ ತಪಾಸಣೆ:** ದಿನದಲ್ಲಿ ಒಂದೇ ಸಮಯದಲ್ಲಿ (ಬೆಳಿಗ್ಗೆ ವಿಶ್ರಾಂತಿಯ ನಂತರ) ಬಿಪಿ ಪರೀಕ್ಷಿಸಿ.
-- **ಔಷಧಿಗಳು:** ನಿಮ್ಮ ವೈದ್ಯರು ಸೂಚಿಸಿದ ಬಿಪಿ ಔಷಧಿಗಳನ್ನು ತಪ್ಪದೇ ನಿಗದಿತ ಸಮಯಕ್ಕೆ ತೆಗೆದುಕೊಳ್ಳಿ.
-- **ಒತ್ತಡ ನಿರ್ವಹಣೆ:** ದಿನಕ್ಕೆ 15 ನಿಮಿಷ ಆಳವಾದ ಉಸಿರಾಟ (ಪ್ರಾಣಾಯಾಮ) ಮಾಡಿ.
+💡 **ಪ್ರಮುಖ ಆರೈಕೆ ಸಲಹೆಗಳು:**
+- **ಉಪ್ಪಿನ ಪ್ರಮಾಣ ಕಡಿಮೆ ಮಾಡಿ:** ದಿನಕ್ಕೆ 5 ಗ್ರಾಂಗಿಂತ ಕಡಿಮೆ ಉಪ್ಪು ಮತ್ತು ಸಂಸ್ಕರಿಸಿದ ಆಹಾರ ಕಡಿಮೆ ಮಾಡಿ.
+- **ನಿಯಮಿತ ತಪಾಸಣೆ:** 5 ನಿಮಿಷ ವಿಶ್ರಾಂತಿ ಪಡೆದ ನಂತರ ಪ್ರತಿದಿನ ಒಂದೇ ಸಮಯದಲ್ಲಿ ಬಿಪಿ ಪರಿಶೀಲಿಸಿ.
+- **ಔಷಧಿಗಳು:** ವೈದ್ಯರು ಸೂಚಿಸಿದ ಬಿಪಿ ಔಷಧಿಗಳನ್ನು ತಪ್ಪದೇ ಸಮಯಕ್ಕೆ ಸರಿಯಾಗಿ ತೆಗೆದುಕೊಳ್ಳಿ.
 
-⚠️ *ತಲೆಸುತ್ತು, ತೀವ್ರ ತಲೆನೋವು ಅಥವಾ ದೃಷ್ಟಿ ಮಂಜಾಗುವುದು ಕಂಡುಬಂದರೆ ತಕ್ಷಣ ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಿ.*`;
+❓ ನಿಮ್ಮ ಇತ್ತೀಚಿನ ಬಿಪಿ ರೀಡಿಂಗ್ ಎಷ್ಟಿತ್ತು ಮತ್ತು ತಲೆಸುತ್ತು ಅಥವಾ ತಲೆನೋವು ಏನಾದರೂ ಇದೆಯೇ?
+⚠️ *ಬಿಪಿ 180 ಕ್ಕಿಂತ ಹೆಚ್ಚಾದರೆ ಅಥವಾ ಎದೆ ಬಿಗಿತ, ದೃಷ್ಟಿ ಮಂಜಾಗುವುದು ಕಂಡುಬಂದರೆ ತಕ್ಷಣ ತುರ್ತು ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಿ.*`;
     }
 
     return `🩺 **Blood Pressure Management Guide**
@@ -440,7 +451,6 @@ Hello ${name}! Keeping your blood pressure in an optimal range (typically around
 - **Regular Monitoring:** Check your BP at the same time daily, after resting for 5 minutes in a seated position.
 - **Medication Adherence:** Take prescribed anti-hypertensive medicines consistently. Never stop or reduce dosage without consulting your physician.
 - **Heart-Healthy Diet:** Emphasize leafy greens, potassium-rich foods (bananas, sweet potatoes), garlic, and whole grains.
-- **Hydration & Gentle Activity:** Drink 2 to 2.5 liters of water daily and take 20–30 minute brisk walks.
 
 ⚠️ *If systolic BP exceeds 180 or is accompanied by chest tightness, headache, or visual disturbances, consult an emergency physician promptly.*`;
   }
@@ -451,20 +461,21 @@ Hello ${name}! Keeping your blood pressure in an optimal range (typically around
     q.includes('sugar') ||
     q.includes('glucose') ||
     q.includes('insulin') ||
-    q.includes('hba1c')
+    q.includes('hba1c') ||
+    /ಮಧುಮೇಹ|ಸಕ್ಕರೆ|ಶುಗರ್/.test(raw) ||
+    /\b(sakkare|madhumeha)\b/i.test(q)
   ) {
     if (isKannada) {
       return `🩸 **ಮಧುಮೇಹ (Diabetes) ಮತ್ತು ರಕ್ತದಲ್ಲಿನ ಸಕ್ಕರೆ ಅಂಶ ನಿರ್ವಹಣೆ**
 
-ನಮಸ್ಕಾರ ${name}! ರಕ್ತದಲ್ಲಿನ ಗ್ಲೂಕೋಸ್ ಮಟ್ಟವನ್ನು ನಿಯಂತ್ರಣದಲ್ಲಿಟ್ಟುಕೊಳ್ಳುವುದು ಅತ್ಯಂತ ಮುಖ್ಯ.
+ನಮಸ್ಕಾರ ${name}! ರಕ್ತದಲ್ಲಿನ ಗ್ಲೂಕೋಸ್ ಮಟ್ಟವನ್ನು ಸಮತೋಲನದಲ್ಲಿಡುವುದು ಹೃದಯ, ಕಣ್ಣು ಮತ್ತು ಕಿಡ್ನಿ ಆರೋಗ್ಯಕ್ಕೆ ಬಹಳ ಮುಖ್ಯ.
 
 📋 **ಪ್ರಮುಖ ಮಾರ್ಗದರ್ಶನ:**
-- **ಸಾಮಾನ್ಯ ಮಟ್ಟಗಳು:** ಖಾಲಿ ಹೊಟ್ಟೆಯಲ್ಲಿ (Fasting) 70-100 mg/dL, ಊಟದ 2 ಗಂಟೆಗಳ ನಂತರ 140 mg/dL ಗಿಂತ ಕಡಿಮೆ. HbA1c 6.5% ಗಿಂತ ಕಡಿಮೆ ಇರುವುದು ಸೂಕ್ತ.
-- **ಆಹಾರ ನಿಯಮ:** ನಾರಿನಂಶವಿರುವ ರಾಗಿ, ನವಣೆ, ಹಸಿರು ತರಕಾರಿಗಳು ಮತ್ತು ಬೇಳೆಕಾಳುಗಳನ್ನು ಹೆಚ್ಚಾಗಿ ಸೇವಿಸಿ. ಸಿಹಿತಿಂಡಿಗಳು ಮತ್ತು ಮೈದಾ ತ್ಯಜಿಸಿ.
-- **ಸಮಯಕ್ಕೆ ಸರಿಯಾಗಿ ಊಟ:** ನಿಯಮಿತ ವೇಳಾಪಟ್ಟಿಯಂತೆ ಊಟ ಮಾಡಿ; ಊಟ ಬಿಡುವುದು ಹೈಪೋಗ್ಲೈಸೀಮಿಯಾ (ಸಕ್ಕರೆ ಅಂಶ ತೀವ್ರ ಕುಸಿತ) ಉಂಟುಮಾಡಬಹುದು.
-- **ಪಾದಗಳ ರಕ್ಷಣೆ:** ಪಾದಗಳಲ್ಲಿ ಸಣ್ಣ ಗಾಯಗಳು ಅಥವಾ ಬಿರುಕುಗಳು ಇವೆಯೇ ಎಂದು ಪ್ರತಿದಿನ ಗಮನಿಸಿ.
+- **ಸಾಮಾನ್ಯ ಮಟ್ಟಗಳು (ಸಾಮಾನ್ಯ ವಯಸ್ಕರ ಶ್ರೇಣಿ):** ಖಾಲಿ ಹೊಟ್ಟೆಯಲ್ಲಿ (Fasting) 70–100 mg/dL, ಊಟದ 2 ಗಂಟೆಗಳ ನಂತರ 140 mg/dL ಗಿಂತ ಕಡಿಮೆ, HbA1c ಸಾಮಾನ್ಯವಾಗಿ 6.5%–7.0% ಒಳಗೆ.
+- **ಆಹಾರ ನಿಯಮ:** ರಾಗಿ, ನವಣೆ, ಹಸಿರು ತರಕಾರಿಗಳು ಮತ್ತು ಬೇಳೆಕಾಳುಗಳನ್ನು ಸೇವಿಸಿ; ಸಿಹಿತಿಂಡಿ ಮತ್ತು ಮೈದಾ ಕಡಿಮೆ ಮಾಡಿ.
+- **ಸಮಯಕ್ಕೆ ಸರಿಯಾಗಿ ಊಟ:** ಊಟ ಬಿಡುವುದರಿಂದ ಸಕ್ಕರೆ ಅಂಶ ತೀವ್ರ ಕುಸಿಯುವ (ತಲೆಸುತ್ತು, ಬೆವರುವಿಕೆ) ಸಾಧ್ಯತೆ ಇರುತ್ತದೆ.
 
-ನಿಮ್ಮ ಇತ್ತೀಚಿನ ರಕ್ತ ಪರೀಕ್ಷಾ ವರದಿಯನ್ನು ಮೆಡಿಮೇಟ್‌ನಲ್ಲಿ ಅಪ್‌ಲೋಡ್ ಮಾಡಿದರೆ ನಾನು ಅದರ ವಿವರಗಳನ್ನು ವಿವರಿಸಬಲ್ಲೆ!`;
+ನಿಮ್ಮ ಇತ್ತೀಚಿನ ರಕ್ತ ಪರೀಕ್ಷಾ ವರದಿಯನ್ನು ಮೆಡಿಮೇಟ್‌ನಲ್ಲಿ ಅಪ್‌ಲೋಡ್ ಮಾಡಿದರೆ ನಾನು ಅದನ್ನು ಸರಳವಾಗಿ ವಿವರಿಸಬಲ್ಲೆ.`;
     }
 
     return `🩸 **Diabetes & Blood Glucose Advisory**
@@ -477,61 +488,242 @@ Hello ${name}! Balancing blood sugar levels helps protect your cardiovascular sy
 - **HbA1c Target:** Generally under 6.5% – 7.0% depending on your doctor's clinical target.
 
 💡 **Practical Steps for Good Control:**
-1. **Low Glycemic Index Foods:** Prioritize millets, oats, lentils, green vegetables, and bitter gourd. Avoid refined sugars, white bread, and sweetened drinks.
-2. **Never Skip Meals:** Skipping meals while on diabetes medications can trigger hypoglycemia (sweating, dizziness, shaking). Always keep glucose tablets or raisins handy.
-3. **Daily Foot Care:** Inspect your feet daily for cuts, dry skin, or blisters and wear comfortable cushioned footwear.
-4. **Hydration:** Drink plenty of water throughout the day to support kidney filtration.
+1. **Low Glycemic Index Foods:** Prioritize millets, oats, lentils, green vegetables, and bitter gourd. Avoid refined sugars and sweetened drinks.
+2. **Never Skip Meals:** Skipping meals while on diabetes medications can trigger hypoglycemia (sweating, dizziness, shaking).
+3. **Daily Foot Care & Hydration:** Inspect feet daily and drink plenty of water.
 
 Would you like me to help you log your medications or explain your latest laboratory report?`;
   }
 
-  // 4. FEVER, COUGH, COLD, OR INFECTION (Respect Negations!)
-  const deniesFever = /\b(no|not|don'?t have|do not have|without|never had)\s+(a\s+)?fever\b/i.test(q);
-  if (deniesFever && !q.includes('cough') && !q.includes('throat') && !q.includes('cold')) {
+  // 4. DIZZINESS / VERTIGO ("tale sutththa ide", "ತಲೆ ಸುತ್ತು")
+  if (
+    q.includes('dizzy') ||
+    q.includes('dizziness') ||
+    q.includes('vertigo') ||
+    q.includes('lightheaded') ||
+    q.includes('giddy') ||
+    /ತಲೆ\s*ಸುತ್ತು|ತಲೆಸುತ್ತು|ಸುತ್ತುತ್ತ/.test(raw) ||
+    /\b(tale\s*suttu|thale\s*suttu|tale\s*sutththa|thale\s*sutththa|tale\s*suttutha|suttu\s*bartha|sutththa)\b/i.test(q)
+  ) {
+    if (isKannada) {
+      return `🌀 **ತಲೆಸುತ್ತು (Dizziness) ಕುರಿತು ಸಖಿ ಮಾರ್ಗದರ್ಶನ**
+
+ನಿಮಗೆ ತಲೆಸುತ್ತು ಬರುತ್ತಿರುವುದು ಅಸ್ವಸ್ಥತೆ ತಂದಿರಬಹುದು. ದಯವಿಟ್ಟು ಮೊದಲು ಸುರಕ್ಷಿತವಾಗಿ ಒಂದು ಕಡೆ ಕುಳಿತುಕೊಳ್ಳಿ ಅಥವಾ ಮಲಗಿಕೊಳ್ಳಿ — ತಕ್ಷಣ ಎದ್ದು ನಿಲ್ಲಬೇಡಿ.
+
+🌿 **ತಕ್ಷಣದ ಸುರಕ್ಷತಾ ಕ್ರಮಗಳು:**
+- **ವಿಶ್ರಾಂತಿ:** ಬೀಳದಂತೆ ತಡೆಯಲು ಕುಳಿತುಕೊಳ್ಳಿ ಮತ್ತು ನಿಧಾನವಾಗಿ ದೀರ್ಘ ಉಸಿರಾಡಿ.
+- **ನೀರು ಮತ್ತು ದ್ರವಾಹಾರ:** ನಿರ್ಜಲೀಕರಣ ಅಥವಾ ಕಡಿಮೆ ಸಕ್ಕರೆ ಅಂಶದಿಂದಲೂ ತಲೆಸುತ್ತು ಬರಬಹುದು — ಸ್ವಲ್ಪ ನೀರು ಅಥವಾ ORS ಕುಡಿಯಿರಿ, ತುಂಬಾ ಹೊತ್ತು ಉಪವಾಸ ಇದ್ದರೆ ಲಘು ಆಹಾರ ಸೇವಿಸಿ.
+- **ನಿಧಾನವಾಗಿ ಚಲಿಸಿ:** ಹಾಸಿಗೆಯಿಂದ ಅಥವಾ ಕುರ್ಚಿಯಿಂದ ನಿಧಾನವಾಗಿ ಎದ್ದೇಳಿ.
+
+❓ **ನನಗೆ ಸ್ವಲ್ಪ ಹೆಚ್ಚಿನ ಮಾಹಿತಿ ತಿಳಿಸಿ (ಇದು ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಲು ಸಹಾಯಕ):**
+1. ಸುತ್ತಲಿನ ವಸ್ತುಗಳು ತಿರುಗುತ್ತಿರುವಂತೆ ಅನಿಸುತ್ತಿದೆಯೇ, ಅಥವಾ ಕಣ್ಣು ಕತ್ತಲಾದಂತೆ ಅನಿಸುತ್ತಿದೆಯೇ?
+2. ಇದು ಯಾವಾಗಿನಿಂದ ಶುರುವಾಗಿದೆ, ಮತ್ತು ವಾಕರಿಕೆ (nausea), ಕಿವಿ ರಿಂಗಣಿಸುವಿಕೆ ಅಥವಾ ಬಿಪಿ/ಸಕ್ಕರೆ ವ್ಯತ್ಯಾಸ ಏನಾದರೂ ಇದೆಯೇ?
+
+⚠️ *ತಲೆಸುತ್ತಿನ ಜೊತೆಗೆ ಎದೆ ನೋವು, ಮಾತನಾಡಲು ತೊದಲು, ಕೈಕಾಲು ದೌರ್ಬಲ್ಯ, ದೃಷ್ಟಿ ಮಂಜಾಗುವುದು ಅಥವಾ ಪ್ರಜ್ಞೆ ತಪ್ಪುವಂತಾದರೆ ತಕ್ಷಣ **112** ಗೆ ಕರೆ ಮಾಡಿ ಅಥವಾ ತುರ್ತು ಆಸ್ಪತ್ರೆಗೆ ತೆರಳಿ.*`;
+    }
+
+    return `🌀 **Dizziness & Lightheadedness Guidance**
+
+I'm sorry you're feeling dizzy. Please **sit or lie down immediately** in a safe place to prevent a fall.
+
+🌿 **Immediate Comfort & Safety Steps:**
+- **Hydration & Light Nutrition:** Sip water or an oral rehydration solution (ORS) slowly, especially if you haven't eaten or drunk enough fluids today.
+- **Slow Position Changes:** Avoid standing up suddenly; rise slowly from sitting or lying positions.
+- **Avoid Driving:** Do not drive or climb stairs until the spinning or lightheaded feeling settles.
+
+❓ **Helpful Follow-Up Questions:**
+1. Does it feel like the room is spinning, or more like you might faint?
+2. How long has this been happening, and do you also have nausea, ear ringing, headache, or known blood pressure/blood sugar changes?
+
+⚠️ *Seek emergency care (**112**) immediately if dizziness is accompanied by chest pain, slurred speech, facial/limb weakness, fainting, or severe sudden headache.*`;
+  }
+
+  // 5. STOMACH / ABDOMINAL PAIN ("Oota madida mele hotte novu agtha ide", "ಹೊಟ್ಟೆ ನೋವು")
+  if (
+    q.includes('stomach') ||
+    q.includes('abdom') ||
+    q.includes('acidity') ||
+    q.includes('gastric') ||
+    q.includes('indigestion') ||
+    q.includes('bloating') ||
+    q.includes('diarrhea') ||
+    /ಹೊಟ್ಟೆ\s*ನೋವು|ಹೊಟ್ಟೆ|ಗ್ಯಾಸ್ಟ್ರಿಕ್|ಅಜೀರ್ಣ|ಊಟದ\s*ನಂತರ/.test(raw) ||
+    /\b(hotte\s*novu|hotte|oota\s*madida|gastric|acidity|bhedi)\b/i.test(q)
+  ) {
+    if (isKannada) {
+      return `🩺 **ಹೊಟ್ಟೆ ನೋವು (Stomach Pain) ಕುರಿತು ಸಖಿ ಮಾರ್ಗದರ್ಶನ**
+
+ಊಟದ ನಂತರ ಹೊಟ್ಟೆ ನೋವು ಕಾಣಿಸಿಕೊಳ್ಳುವುದು ಸಾಮಾನ್ಯವಾಗಿ ಅಜೀರ್ಣ, ಗ್ಯಾಸ್ಟ್ರಿಕ್/ಆಮ್ಲೀಯತೆ (acidity) ಅಥವಾ ಹೊಟ್ಟೆಯ ಕಿರಿಕಿರಿಯಿಂದ ಆಗಿರಬಹುದು — ಆದರೆ ನಿಖರ ಕಾರಣವನ್ನು ವೈದ್ಯರೇ ಪರೀಕ್ಷಿಸಿ ತಿಳಿಸಬೇಕು.
+
+🌿 **ಸುರಕ್ಷಿತ ಆರೈಕೆ ಸಲಹೆಗಳು:**
+- **ಲಘು ಆಹಾರ:** ಮಸಾಲೆಯುಕ್ತ, ಎಣ್ಣೆಯುಕ್ತ, ಹುಳಿ ಆಹಾರ ಮತ್ತು ಕಾಫಿ/ಟೀ ತಾತ್ಕಾಲಿಕವಾಗಿ ತಪ್ಪಿಸಿ; ಗಂಜಿ, ಬಾಳೆಹಣ್ಣು ಅಥವಾ ಸಾದಾ ಆಹಾರ ಸೇವಿಸಿ.
+- **ನೀರು ಮತ್ತು ಭಂಗಿ:** ಸ್ವಲ್ಪ ಸ್ವಲ್ಪವೇ ಉಗುರುಬೆಚ್ಚಗಿನ ನೀರು ಕುಡಿಯಿರಿ. ಊಟವಾದ ತಕ್ಷಣ ಮಲಗಬೇಡಿ — ಕನಿಷ್ಠ 30–45 ನಿಮಿಷ ನೇರವಾಗಿ ಕುಳಿತುಕೊಳ್ಳಿ.
+- **ಮನೆಮದ್ದು ಎಚ್ಚರಿಕೆ:** ವೈದ್ಯರ ಸಲಹೆಯಿಲ್ಲದೆ ನೋವು ನಿವಾರಕ ಮಾತ್ರೆಗಳನ್ನು (painkillers) ತೆಗೆದುಕೊಳ್ಳಬೇಡಿ, ಅವು ಹೊಟ್ಟೆಯ ಉರಿಯನ್ನು ಹೆಚ್ಚಿಸಬಹುದು.
+
+❓ **ಇನ್ನಷ್ಟು ಸ್ಪಷ್ಟವಾಗಿ ತಿಳಿಸಿ:**
+1. ನೋವು ಹೊಟ್ಟೆಯ ಮೇಲ್ಭಾಗದಲ್ಲಿ ಉರಿಯಂತೆ ಇದೆಯೇ, ಅಥವಾ ಕೆಳಭಾಗದಲ್ಲಿ ಸೆಳೆತದಂತೆ (cramping) ಇದೆಯೇ?
+2. ಇದರ ಜೊತೆಗೆ ವಾಕರಿಕೆ, ವಾಂತಿ, ಜ್ವರ ಅಥವಾ ಭೇದಿ (loose motion) ಏನಾದರೂ ಇದೆಯೇ?
+
+⚠️ *ತೀವ್ರವಾದ ಮತ್ತು ಸಹಿಸಲಾಗದ ಹೊಟ್ಟೆ ನೋವು, ನಿರಂತರ ವಾಂತಿ, ವಾಂತಿ ಅಥವಾ ಮಲದಲ್ಲಿ ರಕ್ತ, ಅಥವಾ ಜ್ವರ ಕಂಡುಬಂದರೆ ತಕ್ಷಣ ವೈದ್ಯರನ್ನು ಅಥವಾ ತುರ್ತು ವಿಭಾಗವನ್ನು ಸಂಪರ್ಕಿಸಿ.*`;
+    }
+
+    return `🩺 **Stomach Discomfort & Post-Meal Pain Guidance**
+
+Post-meal abdominal pain can sometimes relate to acidity/reflux, indigestion, gas, or stomach irritation, though only a physician can evaluate the exact cause.
+
+🌿 **Gentle Care Measures:**
+- **Eat Light & Plain:** Choose small portions of bland foods (rice, toast, bananas, curd) and avoid spicy, oily, or acidic foods temporarily.
+- **Stay Upright After Meals:** Avoid lying flat for at least 30–45 minutes after eating, and take small sips of water.
+- **Medication Caution:** Avoid self-medicating with NSAID painkillers on an irritated stomach unless prescribed.
+
+❓ **Helpful Follow-Up Questions:**
+1. Is the pain a burning sensation in the upper abdomen, or cramping lower down?
+2. Are you also experiencing nausea, vomiting, bloating, fever, or diarrhea?
+
+⚠️ *Seek prompt medical attention (**112** / ER) if pain becomes severe or sudden, or if you notice persistent vomiting, fever, yellowing of eyes, or blood in vomit/stool.*`;
+  }
+
+  // 6. NAUSEA / VOMITING ("Nange swalpa nausea agtha ide", "ವಾಂತಿ", "ಒಕ್ಕರಿಕೆ")
+  if (
+    q.includes('nausea') ||
+    q.includes('nauseous') ||
+    q.includes('vomit') ||
+    /ವಾಂತಿ|ಒಕ್ಕರಿಕೆ|ವಾಕರಿಕೆ/.test(raw) ||
+    /\b(vanti|vaanti|okkarike|vakarike)\b/i.test(q)
+  ) {
+    if (isKannada) {
+      return `🤢 **ವಾಕರಿಕೆ (Nausea) ಕುರಿತು ಸಖಿ ಮಾರ್ಗದರ್ಶನ**
+
+ನಿಮಗೆ ವಾಕರಿಕೆ ಅನಿಸುತ್ತಿರುವುದು ತಿಳಿದು ಬೇಸರವಾಯಿತು. ದಯವಿಟ್ಟು ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ ಮತ್ತು ಹೊಟ್ಟೆಗೆ ಒತ್ತಡವಾಗದಂತೆ ನೋಡಿಕೊಳ್ಳಿ.
+
+🌿 **ಸೌಮ್ಯ ಉಪಶಮನ ಕ್ರಮಗಳು:**
+- **ಸ್ವಲ್ಪ ಸ್ವಲ್ಪವೇ ದ್ರವಾಹಾರ:** ಒಮ್ಮೆಲೇ ಹೆಚ್ಚು ಕುಡಿಯದೆ, ಪ್ರತಿ 10–15 ನಿಮಿಷಕ್ಕೊಮ್ಮೆ ಸ್ವಲ್ಪ ಸ್ವಲ್ಪವೇ ನೀರು, ORS ದ್ರಾವಣ ಅಥವಾ ಶುಂಠಿ/ಜೀರಿಗೆ ನೀರು ಕುಡಿಯಿರಿ.
+- **ಲಘು ಆಹಾರ:** ವಾಕರಿಕೆ ಕಡಿಮೆಯಾದ ಮೇಲೆ ಒಣ ಬ್ರೆಡ್, ಬಿಸ್ಕೆಟ್ ಅಥವಾ ಸಾದಾ ಗಂಜಿ ಸೇವಿಸಿ. ಎಣ್ಣೆಯುಕ್ತ, ಸಿಹಿ ಅಥವಾ ತೀವ್ರ ವಾಸನೆಯ ಆಹಾರದಿಂದ ದೂರವಿರಿ.
+- **ತಾಜಾ ಗಾಳಿ:** ಆರಾಮದಾಯಕವಾಗಿ ಕುಳಿತುಕೊಂಡು ನಿಧಾನವಾಗಿ ಉಸಿರಾಡಿ.
+
+❓ **ದಯವಿಟ್ಟು ತಿಳಿಸಿ:**
+1. ವಾಕರಿಕೆಯ ಜೊತೆಗೆ ವಾಂತಿ, ಜ್ವರ, ತಲೆನೋವು ಅಥವಾ ತಲೆಸುತ್ತು ಇದೆಯೇ?
+2. ನೀವು ಇತ್ತೀಚೆಗೆ ಯಾವುದೇ ಹೊಸ ಔಷಧಿ ತೆಗೆದುಕೊಂಡಿದ್ದೀರಾ ಅಥವಾ ಹೊರಗಿನ ಆಹಾರ ಸೇವಿಸಿದ್ದೀರಾ?
+
+⚠️ *ನೀರು ಕೂಡ ಕುಡಿಯಲು ಸಾಧ್ಯವಾಗದಷ್ಟು ನಿರಂತರ ವಾಂತಿ, 24 ಗಂಟೆಗಳಿಗೂ ಹೆಚ್ಚು ಕಾಲ ಮುಂದುವರಿಯುವ ವಾಕರಿಕೆ, ವಾಂತಿಯಲ್ಲಿ ರಕ್ತ, ತೀವ್ರ ಹೊಟ್ಟೆ ನೋವು ಅಥವಾ ತೀವ್ರ ನಿರ್ಜಲೀಕರಣ (ಬಾಯಿ ಒಣಗುವುದು, ತಲೆಸುತ್ತು) ಇದ್ದರೆ ತಕ್ಷಣ ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಿ.*`;
+    }
+
+    return `🤢 **Nausea Relief & Safety Guidance**
+
+I'm sorry you're feeling nauseous. Take things gently and give your stomach a rest.
+
+🌿 **Supportive Care Measures:**
+- **Small Frequent Sips:** Sip plain water, ORS, or mild ginger tea slowly every 10–15 minutes rather than drinking a large glass at once.
+- **Bland Diet:** When ready to eat, stick to small bites of bland foods (crackers, toast, plain rice) and avoid greasy, spicy, or strongly scented meals.
+- **Rest Upright:** Sit quietly in fresh air and avoid lying flat immediately.
+
+❓ **Helpful Follow-Up Questions:**
+1. Have you had any vomiting, fever, headache, dizziness, or stomach pain alongside the nausea?
+2. Did this start after a specific meal or new medication?
+
+⚠️ *Seek prompt medical care if you cannot keep fluids down for more than 24 hours, have blood in vomit, severe abdominal pain, or signs of dehydration (very dry mouth, faintness, minimal urination).*`;
+  }
+
+  // 7. HEADACHE ("Nange thale novu ide, en madli?", "ತಲೆ ನೋವು")
+  if (
+    q.includes('headache') ||
+    q.includes('migraine') ||
+    /ತಲೆ\s*ನೋವು|ತಲೆನೋವು|ಮೈಗ್ರೇನ್/.test(raw) ||
+    /\b(thale\s*novu|tale\s*novu|talenovu|thalenovu)\b/i.test(q)
+  ) {
+    if (isKannada) {
+      return `🤕 **ತಲೆನೋವು (Headache) ಕುರಿತು ಸಖಿ ಮಾರ್ಗದರ್ಶನ**
+
+ನಿಮಗೆ ತಲೆನೋವು ಇರುವುದು ತಿಳಿದು ಬೇಸರವಾಯಿತು. ತಲೆನೋವು ಸಾಮಾನ್ಯವಾಗಿ ಒತ್ತಡ, ನಿದ್ರೆಯ ಕೊರತೆ, ನಿರ್ಜಲೀಕರಣ, ಕಣ್ಣಿನ ಆಯಾಸ ಅಥವಾ ಜ್ವರ/ಸೈನಸ್‌ನಿಂದ ಕಾಣಿಸಿಕೊಳ್ಳಬಹುದು.
+
+🌿 **ಸೌಮ್ಯ ಆರೈಕೆ ಸಲಹೆಗಳು:**
+- **ನೀರು ಮತ್ತು ವಿಶ್ರಾಂತಿ:** ಸಾಕಷ್ಟು ನೀರು ಕುಡಿಯಿರಿ ಮತ್ತು ಶಾಂತವಾದ, ಕಡಿಮೆ ಬೆಳಕಿನ ಕೋಣೆಯಲ್ಲಿ ಕಣ್ಣು ಮುಚ್ಚಿ ಸ್ವಲ್ಪ ಹೊತ್ತು ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ.
+- **ಸ್ಕ್ರೀನ್ ವಿರಾಮ:** ಮೊಬೈಲ್, ಟಿವಿ ಅಥವಾ ಕಂಪ್ಯೂಟರ್ ಪರದೆಗಳಿಂದ ದೂರವಿರಿ. ಹಣೆಗೆ ತಂಪಾದ ಅಥವಾ ಕುತ್ತಿಗೆಯ ಹಿಂಭಾಗಕ್ಕೆ ಬೆಚ್ಚಗಿನ ಬಟ್ಟೆಯ ಶಾಖ ಆರಾಮ ನೀಡಬಹುದು.
+- **ಆಹಾರ:** ಸಮಯಕ್ಕೆ ಸರಿಯಾಗಿ ಊಟ ಮಾಡದಿದ್ದರೆ ಸ್ವಲ್ಪ ಲಘು ಆಹಾರ ಸೇವಿಸಿ.
+
+❓ **ಹೆಚ್ಚು ಸಹಾಯ ಮಾಡಲು ದಯವಿಟ್ಟು ತಿಳಿಸಿ:**
+1. ಈ ತಲೆನೋವು ಯಾವಾಗಿನಿಂದ ಇದೆ, ಮತ್ತು ಹಣೆಯ ಭಾಗದಲ್ಲಿದೆಯೇ ಅಥವಾ ಒಂದು ಬದಿಯಲ್ಲಿದೆಯೇ?
+2. ಇದರ ಜೊತೆಗೆ ಜ್ವರ, ವಾಕರಿಕೆ, ದೃಷ್ಟಿ ಮಂಜಾಗುವುದು ಅಥವಾ ಬೆಳಕಿಗೆ ಕಣ್ಣು ಕುಕ್ಕುವುದು ಇದೆಯೇ?
+
+⚠️ *ಹಠಾತ್ ಆಗಿ ಅತ್ಯಂತ ತೀವ್ರವಾದ ತಲೆನೋವು, ಜ್ವರದೊಂದಿಗೆ ಕುತ್ತಿಗೆ ಬಿಗಿತ, ದೃಷ್ಟಿ ಬದಲಾವಣೆ, ಮಾತನಾಡಲು ತೊಂದರೆ ಅಥವಾ ತಲೆಗೆ ಪೆಟ್ಟಾದ ನಂತರ ನೋವು ಕಂಡುಬಂದರೆ ತಕ್ಷಣ **112** ಗೆ ಕರೆ ಮಾಡಿ ಅಥವಾ ತುರ್ತು ಆಸ್ಪತ್ರೆಗೆ ತೆರಳಿ.*`;
+    }
+
+    return `🤕 **Headache Relief & Triage Guidance**
+
+I'm sorry you have a headache. Common triggers include dehydration, fatigue, stress, screen strain, skipped meals, or sinus/viral symptoms.
+
+🌿 **Gentle Comfort Steps:**
+- **Hydrate & Rest:** Drink a glass of water and rest in a quiet, dimly lit room away from phone/computer screens.
+- **Temperature Compress:** Try a cool cloth on your forehead or a warm compress on tight neck/shoulder muscles.
+- **Don't Skip Meals:** If you haven't eaten recently, have a light balanced snack.
+
+❓ **Helpful Follow-Up Questions:**
+1. How long has the headache lasted, and where is it felt (both sides, forehead, or one-sided throbbing)?
+2. Are you also noticing fever, nausea, sensitivity to light, or blurred vision?
+
+⚠️ *Seek emergency medical care (**112**) right away for a sudden "worst-ever" headache, fever with stiff neck, confusion, weakness/numbness, vision loss, or a headache following a head injury.*`;
+  }
+
+  // 8. FEVER, COUGH, COLD, OR INFECTION (Respect Negations & Kannada Duration!)
+  const deniesFever =
+    /\b(no|not|don'?t have|do not have|without|never had)\s+(a\s+)?fever\b/i.test(q) ||
+    /\b(jwara\s+illa|ಜ್ವರ\s+ಇಲ್ಲ)\b/i.test(q);
+  if (deniesFever && !q.includes('cough') && !q.includes('throat') && !q.includes('cold') && !/ಕೆಮ್ಮು|ನೆಗಡಿ|kemmu|negadi/.test(q)) {
+    if (isKannada) {
+      return `🌡️ ಸದ್ಯ ನಿಮಗೆ **ಜ್ವರ ಇಲ್ಲ** ಎಂದು ತಿಳಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು, ${name}.
+
+ಯಾವ ಲಕ್ಷಣಗಳಿಲ್ಲ ಮತ್ತು ಈಗ ಯಾವ ಲಕ್ಷಣಗಳು ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತಿವೆ ಎಂಬುದನ್ನು ಗಮನಿಸುವುದು ವೈದ್ಯರಿಗೆ ಸರಿಯಾದ ಮಾಹಿತಿ ನೀಡಲು ಬಹಳ ಸಹಾಯ ಮಾಡುತ್ತದೆ. ಈಗ ನಿಮಗೆ ಬೇರೆ ಯಾವ ಲಕ್ಷಣಗಳು (ಉದಾಹರಣೆಗೆ ತಲೆನೋವು, ಸುಸ್ತು, ಕೆಮ್ಮು ಅಥವಾ ಹೊಟ್ಟೆ ಅಸ್ವಸ್ಥತೆ) ಇವೆ ಎಂಬುದನ್ನು ತಿಳಿಸಿ.`;
+    }
     return `🌡️ Thank you for letting me know that you **do not have a fever** right now, ${name}.\n\nKeeping track of both what symptoms are absent and what symptoms you are currently experiencing helps give your doctor an accurate picture. Please share any other symptoms you are noticing today so I can help guide you.`;
   }
 
   if (
-    (!deniesFever && (q.includes('fever') || q.includes('temperature'))) ||
+    (!deniesFever && (q.includes('fever') || q.includes('temperature') || /ಜ್ವರ|ತಾಪಮಾನ/.test(raw) || /\b(jwara|jvara)\b/i.test(q))) ||
     q.includes('cough') ||
     q.includes('cold') ||
-    q.includes('headache') ||
     q.includes('throat') ||
-    q.includes('chills')
+    q.includes('chills') ||
+    /ಕೆಮ್ಮು|ನೆಗಡಿ|ಶೀತ|ಗಂಟಲು/.test(raw) ||
+    /\b(kemmu|negadi|sheetha|gantalu)\b/i.test(q)
   ) {
+    const sinceYesterday = /\b(yesterday|ninne|ninne\s*inda)\b/i.test(q) || /ನಿನ್ನೆಯಿಂದ/.test(raw);
     if (isKannada) {
-      return `🌡️ **ಜ್ವರ ಮತ್ತು ಕೆಮ್ಮು - ಆರೈಕೆ ಸಲಹೆಗಳು**
+      return `🌡️ **ಜ್ವರ / ನೆಗಡಿ / ಕೆಮ್ಮು - ಆರೈಕೆ ಮಾರ್ಗದರ್ಶನ**
 
-ನಮಸ್ಕಾರ ${name}! ನೀವು ಆರಾಮವಾಗಿಲ್ಲದಿರುವುದಕ್ಕೆ ಬೇಸರವಾಗಿದೆ.
+ನಮಸ್ಕಾರ ${name}! ${sinceYesterday ? 'ನಿನ್ನೆಯಿಂದ ನಿಮಗೆ ಜ್ವರ/ಅಸ್ವಸ್ಥತೆ ಇರುವುದು ತಿಳಿದು ಬೇಸರವಾಯಿತು.' : 'ನೀವು ಆರಾಮವಾಗಿಲ್ಲದಿರುವುದಕ್ಕೆ ಬೇಸರವಾಗಿದೆ.'}
 
-🌿 **ಮನೆಯಲ್ಲಿ ಅನುಸರಿಸಬೇಕಾದ ಉಪಶಮನ ಕ್ರಮಗಳು:**
-- **ವಿಶ್ರಾಂತಿ:** ಸಾಕಷ್ಟು ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ.
-- **ದ್ರವಾಹಾರ ಸೇವನೆ:** ಬೆಚ್ಚಗಿನ ನೀರು, ಗಿಡಮೂಲಿಕೆ ಕಷಾಯ (ತುಳಸಿ, ಶುಂಠಿ) ಮತ್ತು ಬಿಸಿ ಸೂಪ್ ಸೇವಿಸಿ.
-- **ಉಪ್ಪು ನೀರಿನಿಂದ ಬಾಯಿ ಮುಕ್ಕಳಿಸುವುದು:** ಗಂಟಲು ನೋವಿದ್ದರೆ ದಿನಕ್ಕೆ 3 ಬಾರಿ ಉಗುರುಬೆಚ್ಚಗಿನ ಉಪ್ಪು ನೀರಿನಿಂದ ಗಾರ್ಗಲ್ ಮಾಡಿ.
-- **ತಾಪಮಾನ ಪರೀಕ್ಷೆ:** ದಿನಕ್ಕೆ 2-3 ಬಾರಿ ಥರ್ಮಾಮೀಟರ್ ಮೂಲಕ ತಾಪಮಾನ ದಾಖಲಿಸಿಕೊಳ್ಳಿ.
+🌿 **ಮನೆಯಲ್ಲಿ ಅನುಸರಿಸಬೇಕಾದ ಸುರಕ್ಷಿತ ಕ್ರಮಗಳು:**
+- **ವಿಶ್ರಾಂತಿ ಮತ್ತು ದ್ರವಾಹಾರ:** ಸಾಕಷ್ಟು ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ. ಬೆಚ್ಚಗಿನ ನೀರು, ಗಂಜಿ, ಬಿಸಿ ಸೂಪ್, ಅಥವಾ ORS ಸೇವಿಸಿ.
+- **ತಾಪಮಾನ ಪರಿಶೀಲನೆ:** ದಿನಕ್ಕೆ 2–3 ಬಾರಿ ಥರ್ಮಾಮೀಟರ್ ಮೂಲಕ ಜ್ವರವನ್ನು ಅಳೆದು ದಾಖಲಿಸಿಟ್ಟುಕೊಳ್ಳಿ.
+- **ಗಂಟಲು / ಮೂಗು ಉಪಶಮನ:** ಗಂಟಲು ನೋವಿದ್ದರೆ ಉಗುರುಬೆಚ್ಚಗಿನ ಉಪ್ಪು ನೀರಿನಿಂದ ಗಾರ್ಗಲ್ ಮಾಡಿ ಮತ್ತು ಹಬೆ (steam) ತೆಗೆದುಕೊಳ್ಳಿ.
+- **ಔಷಧಿ ಎಚ್ಚರಿಕೆ:** ವೈದ್ಯರ ಸಲಹೆಯಿಲ್ಲದೆ ಆಂಟಿಬಯೋಟಿಕ್ಸ್ ತೆಗೆದುಕೊಳ್ಳಬೇಡಿ.
 
-⚠️ *ಜ್ವರವು 102°F ಗಿಂತ ಹೆಚ್ಚಿದ್ದರೆ ಅಥವಾ 3 ದಿನಗಳಿಗಿಂತ ಹೆಚ್ಚು ಮುಂದುವರಿದರೆ ವೈದ್ಯರನ್ನು ಸಂಪರ್ಕಿಸಿ.*`;
+❓ **ಇನ್ನಷ್ಟು ವಿವರ ನೀಡಿ:**
+1. ಥರ್ಮಾಮೀಟರ್‌ನಲ್ಲಿ ತಾಪಮಾನ ಎಷ್ಟಿದೆ (ಉದಾ: 100°F, 102°F)?
+2. ಇದರ ಜೊತೆಗೆ ಮೈಕೈ ನೋವು, ಕೆಮ್ಮು, ಗಂಟಲು ನೋವು, ಚಳಿ ಅಥವಾ ವಾಂತಿ ಇದೆಯೇ?
+
+⚠️ *ಜ್ವರವು 102°F (38.9°C) ಗಿಂತ ಹೆಚ್ಚಿದ್ದರೆ, 3 ದಿನಗಳಿಗಿಂತ ಹೆಚ್ಚು ಕಾಲ ಮುಂದುವರಿದರೆ, ಅಥವಾ ಉಸಿರಾಟದ ತೊಂದರೆ / ತೀವ್ರ ನಿಶ್ಯಕ್ತಿ ಕಂಡುಬಂದರೆ ತಕ್ಷಣ ವೈದ್ಯರನ್ನು ಸಂಪರ್ಕಿಸಿ.*`;
     }
 
     return `🌡️ **Fever, Cold & Symptom Comfort Guide**
 
-Hello ${name}! I'm sorry to hear that you are not feeling well. Here are clinical comfort measures while you monitor your symptoms:
+Hello ${name}! ${sinceYesterday ? 'I understand this started yesterday — ' : ''}I'm sorry to hear you are not feeling well. Here are supportive comfort measures while you monitor your symptoms:
 
 🌿 **Comfort & Supportive Measures:**
-- **Rest & Recuperation:** Give your body ample downtime to focus energy on immune recovery.
-- **Hydration:** Sip warm fluids such as ginger-tulsi tea, clear vegetable broth, and electrolyte water.
-- **Warm Saline Gargle:** For a sore throat, gargle with warm water and half a teaspoon of salt 3 times daily.
-- **Steam Inhalation:** Inhaling warm steam can relieve nasal congestion and soothe airways.
+- **Rest & Hydration:** Get ample rest and sip warm fluids such as water, clear broth, ginger-tulsi tea, or ORS.
+- **Warm Saline Gargle & Steam:** For a sore throat or congestion, gargle with warm salt water or inhale gentle steam.
 - **Temperature Log:** Record your body temperature morning and evening.
+
+❓ **Helpful Follow-Up Questions:**
+1. Have you checked your temperature with a thermometer?
+2. Are you also experiencing cough, sore throat, chills, body ache, or headache?
 
 ⚠️ **When to Contact Your Physician:**
 - Fever exceeding 102°F (38.9°C) or lasting more than 48–72 hours.
-- Shortness of breath, chest congestion, or persistent vomiting.
-
-Make sure to rest, and let me know if you need to schedule a consultation with our verified doctors on MediMate!`;
+- Shortness of breath, chest congestion, persistent vomiting, or extreme lethargy.`;
   }
 
-  // 5. MEDICATIONS & PRESCRIPTIONS
+  // 9. MEDICATIONS & PRESCRIPTIONS
   if (
     q.includes('medicine') ||
     q.includes('medication') ||
@@ -539,19 +731,21 @@ Make sure to rest, and let me know if you need to schedule a consultation with o
     q.includes('tablet') ||
     q.includes('pill') ||
     q.includes('prescription') ||
-    q.includes('missed')
+    q.includes('missed') ||
+    /ಔಷಧಿ|ಮಾತ್ರೆ|ಡೋಸ್/.test(raw) ||
+    /\b(aushadhi|aushadha|maatre|matre|goli)\b/i.test(q)
   ) {
     if (isKannada) {
-      return `💊 **ಔಷಧಿಗಳ ಬಳಕೆ ಮತ್ತು ಸಲಹೆಗಳು**
+      return `💊 **ಔಷಧಿಗಳ ಸುರಕ್ಷಿತ ಬಳಕೆ ಮತ್ತು ಮಾರ್ಗದರ್ಶನ**
 
-ನಮಸ್ಕಾರ ${name}! ನಿಯಮಿತವಾಗಿ ಔಷಧಿಗಳನ್ನು ತೆಗೆದುಕೊಳ್ಳುವುದು ಚಿಕಿತ್ಸೆಯಲ್ಲಿ ಬಹಳ ಮುಖ್ಯ.
+ನಮಸ್ಕಾರ ${name}! ನಿಯಮಿತವಾಗಿ ಮತ್ತು ಸರಿಯಾದ ಸಮಯಕ್ಕೆ ಔಷಧಿಗಳನ್ನು ತೆಗೆದುಕೊಳ್ಳುವುದು ಚಿಕಿತ್ಸೆಗೆ ಬಹಳ ಮುಖ್ಯ.
 
 🔔 **ಪ್ರಮುಖ ನಿಯಮಗಳು:**
-- **ವೇಳಾಪಟ್ಟಿ:** ಔಷಧಿಗಳನ್ನು ಪ್ರತಿದಿನ ಒಂದೇ ಸಮಯಕ್ಕೆ ತೆಗೆದುಕೊಳ್ಳಿ. ನಮ್ಮ 'Medicines' ವಿಭಾಗದಲ್ಲಿ ನೀವು ಜ್ಞಾಪನೆಗಳನ್ನು (reminders) ಹೊಂದಿಸಬಹುದು.
-- **ಊಟದ ಜೊತೆಗೆ:** ವೈದ್ಯರು ತಿಳಿಸಿದಂತೆ ಊಟಕ್ಕೆ ಮುಂಚೆ (Before Food) ಅಥವಾ ನಂತರ (After Food) ಸರಿಯಾಗಿ ಸೇವಿಸಿ.
-- **ಮರೆತುಹೋದ ಡೋಸ್:** ನೀವು ಒಂದು ಡೋಸ್ ಮರೆತಿದ್ದರೆ, ನೆನಪಾದ ತಕ್ಷಣ ತೆಗೆದುಕೊಳ್ಳಿ. ಆದರೆ ಮುಂದಿನ ಡೋಸ್‌ನ ಸಮಯ ಸಮೀಪವಿದ್ದರೆ ಎರಡು ಡೋಸ್‌ಗಳನ್ನು ಒಟ್ಟಿಗೆ ತೆಗೆದುಕೊಳ್ಳಬೇಡಿ.
+- **ವೇಳಾಪಟ್ಟಿ:** ಪ್ರತಿದಿನ ಒಂದೇ ಸಮಯಕ್ಕೆ ಔಷಧಿ ಸೇವಿಸಿ. ಮೆಡಿಮೇಟ್‌ನ 'Medicines' ವಿಭಾಗದಲ್ಲಿ ನೀವು ಜ್ಞಾಪನೆಗಳನ್ನು (reminders) ಹೊಂದಿಸಬಹುದು.
+- **ಊಟದ ನಿಯಮ:** ವೈದ್ಯರು ಸೂಚಿಸಿದಂತೆ ಊಟಕ್ಕೆ ಮುಂಚೆ (Before Food) ಅಥವಾ ನಂತರ (After Food) ಸರಿಯಾಗಿ ಪಾಲಿಸಿ.
+- **ಮರೆತುಹೋದ ಡೋಸ್:** ಒಂದು ಡೋಸ್ ಮರೆತರೆ ನೆನಪಾದ ತಕ್ಷಣ ತೆಗೆದುಕೊಳ್ಳಿ, ಆದರೆ ಮುಂದಿನ ಡೋಸ್ ಸಮಯ ಹತ್ತಿರವಿದ್ದರೆ ಎರಡು ಡೋಸ್ ಒಟ್ಟಿಗೆ ತೆಗೆದುಕೊಳ್ಳಬೇಡಿ.
 
-ಯಾವುದೇ ಹೊಸ ಔಷಧಿಯನ್ನು ವೈದ್ಯರ ಸಲಹೆಯಿಲ್ಲದೆ ಆರಂಭಿಸಬೇಡಿ ಅಥವಾ ನಿಲ್ಲಿಸಬೇಡಿ.`;
+ಯಾವುದೇ ಹೊಸ ಔಷಧಿಯನ್ನು ವೈದ್ಯರ ಸಲಹೆಯಿಲ್ಲದೆ ಆರಂಭಿಸಬೇಡಿ ಅಥವಾ ನಿಲ್ಲಿಸಬೇಡಿ. ನೀವು ಯಾವ ಔಷಧಿಯ ಬಗ್ಗೆ ಕೇಳುತ್ತಿದ್ದೀರಿ?`;
     }
 
     return `💊 **Medication Safety & Adherence Guide**
@@ -560,31 +754,55 @@ Hello ${name}! Consistent medication timing is key to maintaining stable therapy
 
 🔔 **Golden Rules of Medication Safety:**
 1. **Timing Consistency:** Take your medications at the same hours every day. You can track and manage these directly in MediMate's **Medicines** portal.
-2. **Food Interactions:** 
-   - *Before Food (AC):* Usually 30 minutes prior to eating (common for thyroid and antacid medications).
-   - *After Food (PC):* Within 15–30 minutes after meals (helps prevent stomach irritation from anti-inflammatories or antibiotics).
+2. **Food Interactions:** Follow Before Food (AC) vs After Food (PC) instructions carefully.
 3. **Missed Doses:** If you miss a dose, take it as soon as you remember unless it is almost time for your next scheduled dose. **Never double up doses** to compensate.
-4. **Storage:** Keep tablets in a cool, dry place away from direct sunlight and out of children's reach.
 
 You can view today's medication schedule anytime on your Patient Dashboard!`;
   }
 
-  // 6. GENERAL GREETINGS & COMPANION CHAT
+  // 10. MULTI-TURN FOLLOW-UP CONTEXT (e.g., short Kannada/English answer to previous symptom turn)
+  if (hasHistory && recentHistoryText) {
+    if (isKannada) {
+      return `🩺 **ಸಖಿ ಆರೋಗ್ಯ ಸಂವಾದ ಮುಂದುವರಿಕೆ**
+
+ಧನ್ಯವಾದಗಳು ${name}, ನೀವು ಹಂಚಿಕೊಂಡ ಈ ಮಾಹಿತಿಯನ್ನು ("${raw}") ನಾನು ಗಮನಿಸಿದ್ದೇನೆ.
+
+ಇದು ನಿಮ್ಮ ಹಿಂದಿನ ಆರೋಗ್ಯ ವಿವರಗಳಿಗೆ ಸಂಬಂಧಿಸಿದಂತೆ ಉಪಯುಕ್ತ ಮಾಹಿತಿಯಾಗಿದೆ. ನಿಮಗೆ ಸುರಕ್ಷಿತವಾಗಿ ಮಾರ್ಗದರ್ಶನ ನೀಡಲು:
+1. ಈ ಲಕ್ಷಣದ ತೀವ್ರತೆ (ಕಡಿಮೆ / ಮಧ್ಯಮ / ಹೆಚ್ಚು) ಎಷ್ಟಿದೆ?
+2. ವಿಶ್ರಾಂತಿ ಪಡೆದ ನಂತರ ಅಥವಾ ನೀರು ಕುಡಿದ ನಂತರ ಸ್ವಲ್ಪ ಆರಾಮ ಅನಿಸುತ್ತಿದೆಯೇ, ಅಥವಾ ತೊಂದರೆ ಹೆಚ್ಚಾಗುತ್ತಿದೆಯೇ?
+
+ನಿಮ್ಮ ಲಕ್ಷಣಗಳು ಮುಂದುವರಿಯುತ್ತಿದ್ದರೆ ಅಥವಾ ಹೆಚ್ಚಾಗುತ್ತಿದ್ದರೆ ಮೆಡಿಮೇಟ್‌ನಲ್ಲಿ ತಜ್ಞ ವೈದ್ಯರೊಂದಿಗೆ ಸಮಾಲೋಚನೆ ಬುಕ್ ಮಾಡಲು ನಾನು ಸಹಾಯ ಮಾಡಬಲ್ಲೆ.`;
+    }
+
+    return `🩺 **Continuing Your Health Guidance**
+
+Thank you for sharing that update ("${raw}"), ${name}.
+
+To help guide you safely based on our conversation:
+1. How severe does the discomfort feel right now (mild, moderate, or severe)?
+2. Are any warning signs present such as high fever, persistent vomiting, chest pain, or dizziness?
+
+If symptoms persist or worsen, I can help you find or book a consultation with a verified doctor on MediMate.`;
+  }
+
+  // 11. GENERAL GREETINGS & COMPANION CHAT
   if (
     q.includes('hi') ||
     q.includes('hello') ||
     q.includes('namaste') ||
     q.includes('who are you') ||
-    q.includes('help')
+    q.includes('help') ||
+    /ನಮಸ್ಕಾರ|ಸಹಾಯ|ಹಲೋ/.test(raw) ||
+    /\b(namaskara|sahaya)\b/i.test(q)
   ) {
     if (isKannada) {
       return `🙏 **ನಮಸ್ಕಾರ ${name}! ನಾನು ನಿಮ್ಮ ಸಖಿ (Sakhi AI).**
 
-ಮೆಡಿಮೇಟ್ ಹೆಲ್ತ್‌ಕೇರ್ ಸಹವರ್ತಿಯಾಗಿ, ನಾನು ನಿಮಗೆ ಈ ಕೆಳಗಿನವುಗಳಲ್ಲಿ ಸಹಾಯ ಮಾಡಬಲ್ಲೆ:
+ಮೆಡಿಮೇಟ್ ಆರೋಗ್ಯ ಸಹಾಯಕಿಯಾಗಿ ನಾನು ನಿಮಗೆ ಇವುಗಳಲ್ಲಿ ಸಹಾಯ ಮಾಡಬಲ್ಲೆ:
 1. 📄 **ವೈದ್ಯಕೀಯ ವರದಿಗಳ ಸರಳ ವಿವರಣೆ** (ರಕ್ತ ಪರೀಕ್ಷೆ, ಇಸಿಜಿ, ಎಕ್ಸ್‌ರೇ).
 2. 💊 **ಔಷಧಿಗಳ ವೇಳಾಪಟ್ಟಿ ಮತ್ತು ಜ್ಞಾಪನೆಗಳು**.
-3. 🩺 **ಆರೋಗ್ಯ ಲಕ್ಷಣಗಳ ಮಾರ್ಗದರ್ಶನ** ಮತ್ತು ಜೀವನಶೈಲಿ ಸಲಹೆಗಳು.
-4. 👨‍⚕️ **ವೈದ್ಯರೊಂದಿಗೆ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಕಾಯ್ದಿರಿಸುವಿಕೆ**.
+3. 🩺 **ರೋಗಲಕ್ಷಣಗಳ ಮಾರ್ಗದರ್ಶನ** ಮತ್ತು ಮನೆಯ ಆರೈಕೆ ಸಲಹೆಗಳು.
+4. 👨‍⚕️ **ವೈದ್ಯರೊಂದಿಗೆ ಅಪಾಯಿಂಟ್‌ಮೆಟ್ ಬುಕಿಂಗ್**.
 
 ಇಂದು ನಿಮ್ಮ ಆರೋಗ್ಯ ಹೇಗಿದೆ? ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?`;
     }
@@ -600,24 +818,22 @@ I am here to assist you with:
 How are you feeling today, and how may I assist you with your health?`;
   }
 
-  // 7. DEFAULT CLINICAL REASONING RESPONSE
+  // 12. DEFAULT CLINICAL REASONING RESPONSE
   if (isKannada) {
-    return `🩺 **Sakhi AI ಆರೋಗ್ಯ ಸಹವರ್ತಿ**
+    return `🩺 **ಸಖಿ AI ಆರೋಗ್ಯ ಸಹಾಯಕಿ**
 
-ನಮಸ್ಕಾರ ${name}, ನಿಮ್ಮ ಪ್ರಶ್ನೆಯನ್ನು ನಾನು ಗಮನಿಸಿದ್ದೇನೆ: "${query}".
+ನಮಸ್ಕಾರ ${name}, ನಿಮ್ಮ ಮಾಹಿತಿಯನ್ನು ("${raw}") ನಾನು ಗಮನಿಸಿದ್ದೇನೆ.
 
-ನಿಮ್ಮ ಆರೋಗ್ಯ ಕಾಳಜಿಗೆ ಸೂಕ್ತವಾದ ವೈದ್ಯಕೀಯ ಮಾಹಿತಿ ಮತ್ತು ಸಲಹೆಯನ್ನು ಒದಗಿಸಲು ನಾನು ಸದಾ ಸಿದ್ಧ. ನಿರ್ದಿಷ್ಟ ರೋಗಲಕ್ಷಣಗಳು, ಔಷಧಿಗಳು ಅಥವಾ ಲ್ಯಾಬ್ ವರದಿಗಳ ಬಗ್ಗೆ ನೀವು ಹೆಚ್ಚಿನ ಮಾಹಿತಿ ಕೇಳಬಹುದು.
+ನಿಮ್ಮ ಆರೋಗ್ಯ ಕಾಳಜಿಗೆ ಸುರಕ್ಷಿತ ಮತ್ತು ಸರಳವಾದ ಮಾರ್ಗದರ್ಶನ ನೀಡಲು ನಾನು ಸದಾ ಸಿದ್ಧ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಹೆಚ್ಚಿನ ವಿವರ ತಿಳಿಸಿ:
+- ನಿಮಗೆ ಯಾವ ಮುಖ್ಯ ಲಕ್ಷಣ (ತಲೆನೋವು, ಜ್ವರ, ಹೊಟ್ಟೆ ನೋವು, ವಾಕರಿಕೆ, ತಲೆಸುತ್ತು ಇತ್ಯಾದಿ) ಅನಿಸುತ್ತಿದೆ?
+- ಅದು ಯಾವಾಗಿನಿಂದ ಶುರುವಾಗಿದೆ ಮತ್ತು ತೀವ್ರತೆ ಎಷ್ಟಿದೆ?
 
-💡 **ಮುಂದಿನ ಕ್ರಮಗಳು:**
-- ನಿಮ್ಮ ಇತ್ತೀಚಿನ ವರದಿಗಳನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ, ನಾನು ವಿವರಣೆ ನೀಡುತ್ತೇನೆ.
-- ತೀವ್ರವಾದ ನೋವು ಅಥವಾ ಅಸ್ವಸ್ಥತೆ ಇದ್ದಲ್ಲಿ ನಮ್ಮ ವೈದ್ಯರ ಪೋರ್ಟಲ್ ಮೂಲಕ ತಜ್ಞ ವೈದ್ಯರನ್ನು ಸಂಪರ್ಕಿಸಿ.
-
-ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಕುರಿತು ಇನ್ನಷ್ಟು ವಿವರಗಳನ್ನು ಹಂಚಿಕೊಳ್ಳಿ, ನಾನು ನಿಮಗೆ ಉತ್ತಮವಾಗಿ ಮಾರ್ಗದರ್ಶನ ನೀಡುತ್ತೇನೆ!`;
+ನಿಮ್ಮ ವೈದ್ಯಕೀಯ ವರದಿಗಳನ್ನು ಸಹ ಇಲ್ಲಿ ಅಪ್‌ಲೋಡ್ ಮಾಡಬಹುದು — ನಾನು ಕನ್ನಡದಲ್ಲೇ ವಿವರಿಸುತ್ತೇನೆ.`;
   }
 
   return `🩺 **MediMate Sakhi Clinical Guidance**
 
-Hello ${name}, thank you for reaching out regarding: "${query}".
+Hello ${name}, thank you for reaching out regarding: "${raw}".
 
 As your healthcare companion, I analyze your questions with a focus on evidence-based health principles, patient safety, and compassionate care.
 
@@ -702,9 +918,11 @@ export async function handleSakhiAgent(
       (activeTaskState.workflow !== 'idle' || activeTaskState.pendingConfirmation)
   );
 
+  const activeLang: 'en' | 'kn' = context?.language === 'kn' ? 'kn' : 'en';
+
   // Application-level Domain Classification & Prompt-Injection Defense (runs BEFORE any LLM/tool call)
   const classification = classifyMessageDomain(message, {
-    language: context?.language === 'kn' ? 'kn' : 'en',
+    language: activeLang,
     hasActiveReport: Boolean(context?.report),
     hasActiveConsultation: Boolean(context?.consultation),
     hasActiveDiscovery: isDiscoveryInProgress || Boolean(context?.discoveryLocation),
@@ -720,7 +938,9 @@ export async function handleSakhiAgent(
     return {
       reply:
         classification.fixedResponse ||
-        (classification.category === 'AMBIGUOUS_OR_UNCLEAR' ? CLARIFICATION_RESPONSE : STRICT_MEDICAL_REJECTION),
+        (classification.category === 'AMBIGUOUS_OR_UNCLEAR'
+          ? getClarificationResponse(activeLang)
+          : getStrictMedicalRejection(activeLang)),
       actions: [],
       memoryPatch: {},
       toolsUsed: [],
@@ -729,10 +949,12 @@ export async function handleSakhiAgent(
     };
   }
 
-  // Handle explicit language shift requests ("shift to kannada", "talk in kannada", "switch to english")
+  // Handle explicit language shift requests ("shift to kannada", "kannadadalli mathadi", "switch to english")
   const trimmedMsg = message.trim();
   if (
     /\b(shift|switch|change|talk|speak|converse|reply|respond|chat)\b.*\b(kannada|ಕನ್ನಡ)\b/i.test(trimmedMsg) ||
+    /\b(kannada(?:d|n)?alli|kannadalli)\b.*\b(mathadi|maatadi|maathadi|mathanaadi|heli|helu|maadi|reply|speak|talk)\b/i.test(trimmedMsg) ||
+    /ಕನ್ನಡ(?:ದಲ್ಲಿ)?\s*(?:ಮಾತನಾಡಿ|ಮಾತಾಡಿ|ಹೇಳಿ|ಉತ್ತರಿಸಿ)/i.test(trimmedMsg) ||
     /^(kannada|ಕನ್ನಡ(\s*ದಲ್ಲಿ\s*ಮಾತನಾಡಿ)?)$/i.test(trimmedMsg)
   ) {
     return {
@@ -754,7 +976,9 @@ export async function handleSakhiAgent(
 
   if (
     /\b(shift|switch|change|talk|speak|converse|reply|respond|chat)\b.*\benglish\b/i.test(trimmedMsg) ||
-    /^english$/i.test(trimmedMsg)
+    /\b(english(?:n)?alli)\b.*\b(mathadi|maatadi|maathadi|mathanaadi|heli|helu|maadi|reply|speak|talk)\b/i.test(trimmedMsg) ||
+    /ಇಂಗ್ಲಿಷ್(?:‌|ನ|ಅ)?(?:ನಲ್ಲಿ)?\s*(?:ಮಾತನಾಡಿ|ಮಾತಾಡಿ|ಹೇಳಿ|ಉತ್ತರಿಸಿ)/i.test(trimmedMsg) ||
+    /^(english|ಇಂಗ್ಲಿಷ್)$/i.test(trimmedMsg)
   ) {
     return {
       reply:
@@ -783,6 +1007,7 @@ export async function handleSakhiAgent(
     };
     const agentOut = await runAgenticOrchestrator({
       message,
+      language: activeLang,
       taskState: activeTaskState,
       toolCtx,
     });
@@ -820,7 +1045,10 @@ export async function handleSakhiAgent(
     if (!searchOutcome.ok) {
       if (searchOutcome.emergency?.isEmergency) {
         return {
-          reply: searchOutcome.emergency.message,
+          reply:
+            activeLang === 'kn'
+              ? `🚨 **ತುರ್ತು ವೈದ್ಯಕೀಯ ಎಚ್ಚರಿಕೆ**: ನೀವು ತಿಳಿಸಿರುವ ಲಕ್ಷಣಗಳು ತಕ್ಷಣದ ತುರ್ತು ಚಿಕಿತ್ಸೆಯ ಅಗತ್ಯವನ್ನು ಸೂಚಿಸುತ್ತವೆ. ದಯವಿಟ್ಟು ತಕ್ಷಣ **112** ಗೆ ಕರೆ ಮಾಡಿ ಅಥವಾ ಹತ್ತಿರದ ತುರ್ತು ಆಸ್ಪತ್ರೆಗೆ ತೆರಳಿ.`
+              : searchOutcome.emergency.message,
           actions: [],
           memoryPatch: { discoveryState: { ...activeDiscoveryState, stage: 'emergency', emergencyDetected: true } },
           toolsUsed: ['emergency_symptom_checker'],
@@ -830,12 +1058,14 @@ export async function handleSakhiAgent(
       }
       return {
         reply:
-          searchOutcome.error ||
-          'I could not resolve that location. Please try another area, city, or 6-digit PIN code.',
+          activeLang === 'kn'
+            ? 'ಆ ಸ್ಥಳವನ್ನು ಪತ್ತೆಹಚ್ಚಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಪ್ರದೇಶ, ನಗರ ಅಥವಾ 6-ಅಂಕಿಯ ಪಿನ್ ಕೋಡ್ ಅನ್ನು ಮತ್ತೊಮ್ಮೆ ನಮೂದಿಸಿ.'
+            : searchOutcome.error ||
+              'I could not resolve that location. Please try another area, city, or 6-digit PIN code.',
         actions: [
           {
             type: 'request_location_choice',
-            label: 'Select Location',
+            label: activeLang === 'kn' ? 'ಸ್ಥಳವನ್ನು ಆಯ್ಕೆಮಾಡಿ' : 'Select Location',
             payload: {
               specialty: activeDiscoveryState?.identifiedSpecialty || 'General Physician',
               symptoms: activeDiscoveryState?.symptoms || '',
@@ -859,7 +1089,11 @@ export async function handleSakhiAgent(
 
     const replyMsg =
       resData.clinics.length === 0
-        ? `I searched near **${resData.location.label}** for **${resData.specialty}** clinics, but no matching facilities were found in this radius. Try entering a nearby major locality or city.`
+        ? activeLang === 'kn'
+          ? `**${resData.location.label}** ಹತ್ತಿರ **${resData.specialty}** ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗಿದೆ, ಆದರೆ ಈ ವ್ಯಾಪ್ತಿಯಲ್ಲಿ ಯಾವುದೇ ಕ್ಲಿನಿಕ್ ಲಭ್ಯವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಪ್ರಮುಖ ಪ್ರದೇಶ ಅಥವಾ ನಗರವನ್ನು ನಮೂದಿಸಿ.`
+          : `I searched near **${resData.location.label}** for **${resData.specialty}** clinics, but no matching facilities were found in this radius. Try entering a nearby major locality or city.`
+        : activeLang === 'kn'
+        ? `**${resData.location.label}** ಹತ್ತಿರ **${resData.specialty}** ಆರೈಕೆಗಾಗಿ **${resData.clinics.length}** ಆಸ್ಪತ್ರೆ/ಕ್ಲಿನಿಕ್ ಆಯ್ಕೆಗಳು ಕಂಡುಬಂದಿವೆ. ಉತ್ತಮ, ಕೈಗೆಟುಕುವ ಮತ್ತು ಹತ್ತಿರದ ಆಯ್ಕೆಗಳನ್ನು ಕೆಳಗೆ ನೀಡಲಾಗಿದೆ.`
         : `I found **${resData.clinics.length}** healthcare facility option(s) near **${resData.location.label}** for **${resData.specialty}** navigation. Below are the **Best Overall**, **Most Affordable**, and **Nearest** options with live status, road travel times, and fees.`;
 
     return {
@@ -867,7 +1101,7 @@ export async function handleSakhiAgent(
       actions: [
         {
           type: 'show_clinic_discovery',
-          label: 'Nearby Clinic Comparison',
+          label: activeLang === 'kn' ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್ ಹೋಲಿಕೆ' : 'Nearby Clinic Comparison',
           payload: resData,
         },
       ],
@@ -879,9 +1113,12 @@ export async function handleSakhiAgent(
   }
 
   // Exit discovery gracefully if user cancels mid-flow
-  if (isDiscoveryInProgress && /^(cancel|stop\s+booking|nevermind|never\s+mind|exit)$/i.test(message.trim())) {
+  if (isDiscoveryInProgress && /^(cancel|stop\s+booking|nevermind|never\s+mind|exit|ಬೇಡ|ರದ್ದು)$/i.test(message.trim())) {
     return {
-      reply: 'Okay, I have cancelled the clinic finder. Let me know anytime if you want to look up a doctor again.',
+      reply:
+        activeLang === 'kn'
+          ? 'ಸರಿ, ಕ್ಲಿನಿಕ್ ಹುಡುಕಾಟವನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ. ಮತ್ತೆ ವೈದ್ಯರನ್ನು ಹುಡುಕಬೇಕಾದರೆ ಯಾವಾಗ ಬೇಕಾದರೂ ತಿಳಿಸಿ.'
+          : 'Okay, I have cancelled the clinic finder. Let me know anytime if you want to look up a doctor again.',
       actions: [],
       memoryPatch: { discoveryState: { stage: 'idle' } },
       toolsUsed: [],
@@ -897,7 +1134,7 @@ export async function handleSakhiAgent(
     /\b(remind\s+me|create\s+a\s+reminder|delete\s+.*reminder|what\s+are\s+my\s+active)\b/i.test(message);
 
   if (!isExplicitAssistantCommand && (hasDiscoveryBookingIntent(message) || isDiscoveryInProgress)) {
-    const reqAnalysis = analyzePatientRequirement(message, activeDiscoveryState);
+    const reqAnalysis = analyzePatientRequirement(message, activeDiscoveryState, activeLang);
 
     if (reqAnalysis.nextStep === 'emergency_stop') {
       return {
@@ -927,7 +1164,7 @@ export async function handleSakhiAgent(
         actions: [
           {
             type: 'request_location_choice',
-            label: 'Choose Location',
+            label: activeLang === 'kn' ? 'ಸ್ಥಳವನ್ನು ಆಯ್ಕೆಮಾಡಿ' : 'Choose Location',
             payload: {
               specialty: reqAnalysis.state.identifiedSpecialty || 'General Physician',
               symptoms: reqAnalysis.state.symptoms || '',
@@ -953,12 +1190,14 @@ export async function handleSakhiAgent(
       if (!searchOutcome.ok) {
         return {
           reply:
-            searchOutcome.error ||
-            `I couldn't find "${reqAnalysis.explicitLocationQuery}". Please share your current location or enter another area, city, or PIN code below.`,
+            activeLang === 'kn'
+              ? `"${reqAnalysis.explicitLocationQuery}" ಸ್ಥಳವನ್ನು ಪತ್ತೆಹಚ್ಚಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ ಅಥವಾ ಬೇರೆ ಪ್ರದೇಶ, ನಗರ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.`
+              : searchOutcome.error ||
+                `I couldn't find "${reqAnalysis.explicitLocationQuery}". Please share your current location or enter another area, city, or PIN code below.`,
           actions: [
             {
               type: 'request_location_choice',
-              label: 'Choose Location',
+              label: activeLang === 'kn' ? 'ಸ್ಥಳವನ್ನು ಆಯ್ಕೆಮಾಡಿ' : 'Choose Location',
               payload: {
                 specialty: reqAnalysis.state.identifiedSpecialty || 'General Physician',
                 symptoms: reqAnalysis.state.symptoms || '',
@@ -979,17 +1218,21 @@ export async function handleSakhiAgent(
         location: resData.location,
       };
 
-      const replyMsg =
-        resData.clinics.length === 0
-          ? `I searched near **${resData.location.label}** for **${resData.specialty}** clinics, but no matching facilities were found nearby. Try another locality or PIN code.`
-          : `Based on your concern, I searched for **${resData.specialty}** options near **${resData.location.label}** and found **${resData.clinics.length}** clinic(s). Here are the **Best Overall**, **Most Affordable**, and **Nearest** options.`;
+    const replyMsg =
+      resData.clinics.length === 0
+        ? activeLang === 'kn'
+          ? `**${resData.location.label}** ಹತ್ತಿರ **${resData.specialty}** ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗಿದೆ, ಆದರೆ ಹತ್ತಿರದಲ್ಲಿ ಯಾವುದೇ ಕ್ಲಿನಿಕ್ ಕಂಡುಬಂದಿಲ್ಲ. ದಯವಿಟ್ಟು ಬೇರೆ ಪ್ರದೇಶ ಅಥವಾ ಪಿನ್ ಕೋಡ್ ನಮೂದಿಸಿ.`
+          : `I searched near **${resData.location.label}** for **${resData.specialty}** clinics, but no matching facilities were found nearby. Try another locality or PIN code.`
+        : activeLang === 'kn'
+        ? `ನಿಮ್ಮ ಲಕ್ಷಣಗಳ ಆಧಾರದ ಮೇಲೆ **${resData.location.label}** ಹತ್ತಿರ **${resData.specialty}** ಕ್ಲಿನಿಕ್‌ಗಳನ್ನು ಹುಡುಕಲಾಗಿದೆ ಮತ್ತು **${resData.clinics.length}** ಆಯ್ಕೆಗಳು ಲಭ್ಯವಿವೆ. ಉತ್ತಮ, ಕೈಗೆಟುಕುವ ಮತ್ತು ಹತ್ತಿರದ ಆಯ್ಕೆಗಳನ್ನು ಕೆಳಗೆ ನೋಡಿ.`
+        : `Based on your concern, I searched for **${resData.specialty}** options near **${resData.location.label}** and found **${resData.clinics.length}** clinic(s). Here are the **Best Overall**, **Most Affordable**, and **Nearest** options.`;
 
       return {
         reply: replyMsg,
         actions: [
           {
             type: 'show_clinic_discovery',
-            label: 'Nearby Clinic Comparison',
+            label: activeLang === 'kn' ? 'ಹತ್ತಿರದ ಕ್ಲಿನಿಕ್ ಹೋಲಿಕೆ' : 'Nearby Clinic Comparison',
             payload: resData,
           },
         ],
@@ -1020,8 +1263,17 @@ REGISTERED HEALTHCARE TOOLS POLICY:
     if (context?.patientName) {
       contextPrompt += `\n\nPatient/User Name: ${context.patientName}. Active Portal Role: ${context.activeRole || 'patient'}.`;
     }
-    if (context?.language && context.language === 'kn') {
-      contextPrompt += `\n\nLanguage Instruction: Respond warmly and fluently in conversational Kannada (ಕನ್ನಡ). Keep spoken sentences clear and natural.`;
+    if (activeLang === 'kn') {
+      contextPrompt += `\n\nSTRICT PERSISTENT LANGUAGE LOCK (KANNADA - kn):
+- The active conversation language is KANNADA (ಕನ್ನಡ).
+- You MUST respond ONLY in natural, warm, conversational Kannada script (ಕನ್ನಡ), even if the user writes in Romanized Kannada / Kanglish (e.g., "Nange thale novu ide", "Oota madida mele hotte novu agtha ide", "Nanage tale sutththa ide") or mixes English medical words (e.g., "Nange swalpa nausea agtha ide").
+- Common Roman Kannada terms to understand accurately: "thale novu" = headache, "jwara" = fever, "ninne inda" = since yesterday, "hotte novu" = stomach pain, "oota madida mele" = after eating, "tale sutththa ide" = dizziness/vertigo, "vaanti/okkarike" = nausea/vomiting, "ede novu" = chest pain, "usirata" = breathing, "en madli/madbeku" = what should I do, "swalpa" = a little, "tumba/jaasti" = very/a lot.
+- NEVER switch your response language to English unless the user explicitly asks to switch to English.
+- Ask 1-2 relevant follow-up questions, give cautious non-diagnostic comfort guidance, and highlight red-flag emergency warning signs with 112 when appropriate.`;
+    } else {
+      contextPrompt += `\n\nSTRICT PERSISTENT LANGUAGE LOCK (ENGLISH - en):
+- The active conversation language is ENGLISH.
+- Respond in clear, empathetic everyday English. Do not switch to another language unless the user explicitly asks to switch languages.`;
     }
     if (context?.page) {
       contextPrompt += `\n\nCurrent Portal View: ${context.page}.`;
@@ -1240,7 +1492,7 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
     deviceContacts: context?.deviceContacts,
     sessionMemory: { ...context?.sessionMemory, ...(memoryPatch as any) },
   };
-  const offlineResult = await runOfflineToolFallback(message, offlineToolCtx);
+  const offlineResult = await runOfflineToolFallback(message, offlineToolCtx, activeLang);
   if (offlineResult) {
     return {
       ...offlineResult,
@@ -1251,7 +1503,7 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
 
   // 3. High-Fidelity Native Clinical Agent fallback
   return {
-    reply: runNativeClinicalAgent(message, context),
+    reply: runNativeClinicalAgent(message, { ...context, language: activeLang }),
     actions,
     memoryPatch,
     toolsUsed,
@@ -1265,8 +1517,10 @@ CONSULTATION GUIDANCE INSTRUCTIONS:
  */
 async function runOfflineToolFallback(
   message: string,
-  toolCtx: ToolExecutionContext
+  toolCtx: ToolExecutionContext,
+  language: 'en' | 'kn' = 'en'
 ): Promise<Omit<SakhiAgentResult, 'domainCategory' | 'domainReason'> | null> {
+  const isKn = language === 'kn';
   const q = message.trim();
   const lower = q.toLowerCase();
 
@@ -1280,8 +1534,10 @@ async function runOfflineToolFallback(
     );
     return {
       reply: out.ok
-        ? `I've deleted your reminder "${out.result.title}".`
-        : out.result.error || 'Could not delete reminder.',
+        ? isKn
+          ? `ನಿಮ್ಮ "${out.result.title}" ಜ್ಞಾಪನೆಯನ್ನು ಅಳಿಸಲಾಗಿದೆ.`
+          : `I've deleted your reminder "${out.result.title}".`
+        : out.result.error || (isKn ? 'ಜ್ಞಾಪನೆಯನ್ನು ಅಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not delete reminder.'),
       actions: out.clientAction ? [out.clientAction] : [],
       memoryPatch: out.memoryPatch || {},
       toolsUsed: [out.toolName],
@@ -1295,7 +1551,9 @@ async function runOfflineToolFallback(
     const timeStr = remMatch[2];
     if (!timeStr) {
       return {
-        reply: `Sure! What date and time should I set your reminder for "${title}"?`,
+        reply: isKn
+          ? `ಖಂಡಿತ! "${title}" ಗಾಗಿ ಯಾವ ದಿನಾಂಕ ಮತ್ತು ಸಮಯಕ್ಕೆ ಜ್ಞಾಪನೆಯನ್ನು ಹೊಂದಿಸಬೇಕು?`
+          : `Sure! What date and time should I set your reminder for "${title}"?`,
         actions: [],
         memoryPatch: {},
         toolsUsed: [],
@@ -1319,8 +1577,10 @@ async function runOfflineToolFallback(
     );
     return {
       reply: out.ok
-        ? `Reminder set: "${title}" for ${targetDate.toLocaleString()}.`
-        : out.result.error || 'Could not save reminder.',
+        ? isKn
+          ? `ಜ್ಞಾಪನೆ ಹೊಂದಿಸಲಾಗಿದೆ: "${title}" (${targetDate.toLocaleString()}).`
+          : `Reminder set: "${title}" for ${targetDate.toLocaleString()}.`
+        : out.result.error || (isKn ? 'ಜ್ಞಾಪನೆಯನ್ನು ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not save reminder.'),
       actions: out.clientAction ? [out.clientAction] : [],
       memoryPatch: out.memoryPatch || {},
       toolsUsed: [out.toolName],
@@ -1334,7 +1594,11 @@ async function runOfflineToolFallback(
   if (appMatch) {
     const out = await executeRegisteredTool('open_application_page', { pageKey: appMatch[1] }, toolCtx);
     return {
-      reply: out.ok ? `Opening ${out.result.label}.` : out.result.error || 'Unable to open page.',
+      reply: out.ok
+        ? isKn
+          ? `${out.result.label} ಪುಟವನ್ನು ತೆರೆಯಲಾಗುತ್ತಿದೆ.`
+          : `Opening ${out.result.label}.`
+        : out.result.error || (isKn ? 'ಪುಟವನ್ನು ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Unable to open page.'),
       actions: out.clientAction ? [out.clientAction] : [],
       memoryPatch: { ...(out.memoryPatch || {}), discoveryState: { stage: 'idle' } },
       toolsUsed: [out.toolName],
@@ -1346,7 +1610,11 @@ async function runOfflineToolFallback(
   if (webMatch) {
     const out = await executeRegisteredTool('open_website', { siteNameOrUrl: webMatch[1] }, toolCtx);
     return {
-      reply: out.ok ? `Opening ${out.result.url}.` : out.result.error || 'Website blocked.',
+      reply: out.ok
+        ? isKn
+          ? `${out.result.url} ತೆರೆಯಲಾಗುತ್ತಿದೆ.`
+          : `Opening ${out.result.url}.`
+        : out.result.error || (isKn ? 'ವೆಬ್‌ಸೈಟ್ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Website blocked.'),
       actions: out.clientAction ? [out.clientAction] : [],
       memoryPatch: out.memoryPatch || {},
       toolsUsed: [out.toolName],
@@ -1358,7 +1626,7 @@ async function runOfflineToolFallback(
     const out = await executeRegisteredTool('get_medications', { activeOnly: true }, toolCtx);
     if (!out.ok) {
       return {
-        reply: out.result.error || 'Could not retrieve your medications.',
+        reply: out.result.error || (isKn ? 'ನಿಮ್ಮ ಔಷಧಿಗಳ ಮಾಹಿತಿಯನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not retrieve your medications.'),
         actions: [],
         memoryPatch: {},
         toolsUsed: [out.toolName],
@@ -1367,7 +1635,13 @@ async function runOfflineToolFallback(
     const meds: any[] = out.result.medications || [];
     const reply =
       meds.length === 0
-        ? 'You currently have no active medications listed in MediMate. You can add them under the Medicines page.'
+        ? isKn
+          ? 'ಮೆಡಿಮೇಟ್‌ನಲ್ಲಿ ಸದ್ಯಕ್ಕೆ ಯಾವುದೇ ಸಕ್ರಿಯ ಔಷಧಿಗಳನ್ನು ಸೇರಿಸಲಾಗಿಲ್ಲ. Medicines ಪುಟದಲ್ಲಿ ನೀವು ಅವುಗಳನ್ನು ಸೇರಿಸಬಹುದು.'
+          : 'You currently have no active medications listed in MediMate. You can add them under the Medicines page.'
+        : isKn
+        ? `ನಿಮ್ಮಲ್ಲಿ ${meds.length} ಸಕ್ರಿಯ ಔಷಧಿ(ಗಳು) ಇವೆ: ${meds
+            .map(m => `${m.name} (${m.dosage}, ${m.frequency})`)
+            .join('; ')}.`
         : `You have ${meds.length} active medication(s): ${meds
             .map(m => `${m.name} (${m.dosage}, ${m.frequency})`)
             .join('; ')}.`;
@@ -1384,7 +1658,7 @@ async function runOfflineToolFallback(
     const out = await executeRegisteredTool('get_reminders', { status: 'pending' }, toolCtx);
     if (!out.ok) {
       return {
-        reply: out.result.error || 'Could not retrieve your reminders.',
+        reply: out.result.error || (isKn ? 'ನಿಮ್ಮ ಜ್ಞಾಪನೆಗಳನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not retrieve your reminders.'),
         actions: [],
         memoryPatch: {},
         toolsUsed: [out.toolName],
@@ -1393,7 +1667,13 @@ async function runOfflineToolFallback(
     const rems: any[] = out.result.reminders || [];
     const reply =
       rems.length === 0
-        ? 'You have no pending reminders right now. Tell me "Remind me to..." anytime to schedule one.'
+        ? isKn
+          ? 'ಸದ್ಯಕ್ಕೆ ಯಾವುದೇ ಬಾಕಿ ಜ್ಞಾಪನೆಗಳಿಲ್ಲ.'
+          : 'You have no pending reminders right now. Tell me "Remind me to..." anytime to schedule one.'
+        : isKn
+        ? `ನಿಮ್ಮಲ್ಲಿ ${rems.length} ಜ್ಞಾಪನೆ(ಗಳು) ಇವೆ: ${rems
+            .map(r => `"${r.title}" (${new Date(r.remindAt).toLocaleString()})`)
+            .join('; ')}.`
         : `You have ${rems.length} pending reminder(s): ${rems
             .map(r => `"${r.title}" at ${new Date(r.remindAt).toLocaleString()}`)
             .join('; ')}.`;
@@ -1411,7 +1691,7 @@ async function runOfflineToolFallback(
     const out = await executeRegisteredTool('get_appointments', { filter }, toolCtx);
     if (!out.ok) {
       return {
-        reply: out.result.error || 'Could not retrieve your appointments.',
+        reply: out.result.error || (isKn ? 'ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not retrieve your appointments.'),
         actions: [],
         memoryPatch: {},
         toolsUsed: [out.toolName],
@@ -1420,7 +1700,13 @@ async function runOfflineToolFallback(
     const appts: any[] = out.result.appointments || [];
     const reply =
       appts.length === 0
-        ? 'You do not have any appointments matching that filter yet.'
+        ? isKn
+          ? 'ಸದ್ಯಕ್ಕೆ ಯಾವುದೇ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು ಕಂಡುಬಂದಿಲ್ಲ.'
+          : 'You do not have any appointments matching that filter yet.'
+        : isKn
+        ? `ನಿಮ್ಮ ಇತ್ತೀಚಿನ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು: ${appts
+            .map(a => `${a.doctorName} (${a.date}, ${a.timeSlot} - ${a.status})`)
+            .join('; ')}.`
         : `Here are your recent appointments: ${appts
             .map(a => `${a.doctorName} on ${a.date} at ${a.timeSlot} (${a.status})`)
             .join('; ')}.`;
@@ -1436,11 +1722,15 @@ async function runOfflineToolFallback(
   const callMatch = q.match(/\b(?:call|dial|phone)\s+(.+)/i);
   if (callMatch) {
     const out = await executeRegisteredTool('call_contact', { contactQuery: callMatch[1] }, toolCtx);
-    let reply = out.result.error || 'Could not look up contact.';
+    let reply = out.result.error || (isKn ? 'ಸಂಪರ್ಕವನ್ನು ಹುಡುಕಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not look up contact.');
     if (out.ok && out.result.status === 'multiple_matches') {
-      reply = `I found multiple contacts: ${out.result.matches.map((m: any) => m.name).join(', ')}. Which one would you like to call?`;
+      reply = isKn
+        ? `ಹಲವು ಸಂಪರ್ಕಗಳು ಕಂಡುಬಂದಿವೆ: ${out.result.matches.map((m: any) => m.name).join(', ')}. ನೀವು ಯಾರಿಗೆ ಕರೆ ಮಾಡಲು ಬಯಸುತ್ತೀರಿ?`
+        : `I found multiple contacts: ${out.result.matches.map((m: any) => m.name).join(', ')}. Which one would you like to call?`;
     } else if (out.ok && out.result.contact) {
-      reply = `Would you like me to call ${out.result.contact.name} (${out.result.contact.phone})?`;
+      reply = isKn
+        ? `ನಾನು ${out.result.contact.name} (${out.result.contact.phone}) ಅವರಿಗೆ ಕರೆ ಮಾಡಲು ಡಯಲರ್ ತೆರೆಯಲೇ?`
+        : `Would you like me to call ${out.result.contact.name} (${out.result.contact.phone})?`;
     }
     return {
       reply,
@@ -1538,6 +1828,12 @@ NEVER invent or guess any missing values or reference ranges.`;
 
   // 2. Native fallback (only summarizes what is actually present; warns if text is missing)
   if (!cleanExtracted) {
+    if (isKannada) {
+      return {
+        summary: `"${reportName}" ವರದಿಯಿಂದ ಸ್ಪಷ್ಟವಾದ ಪಠ್ಯವನ್ನು ಓದಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ಪಷ್ಟವಾದ, ಹೆಚ್ಚು ರೆಸಲ್ಯೂಶನ್ ಇರುವ ಫೋಟೋ (JPG/PNG) ಅಥವಾ ಡಿಜಿಟಲ್ PDF ಅಪ್‌ಲೋಡ್ ಮಾಡಿ. (ಸೂಚನೆ: AI ವಿವರಣೆಗಳು ವೈದ್ಯರ ತಪಾಸಣೆಗೆ ಬದಲಿಯಲ್ಲ.)`,
+        findings: `• ವರದಿಯ ಹೆಸರು: ${reportName}\n• OCR ಸ್ಥಿತಿ: ಪಠ್ಯ ಸ್ಪಷ್ಟವಾಗಿಲ್ಲ / ಕಂಡುಬಂದಿಲ್ಲ\n• ಸಲಹೆ: ಸ್ಪಷ್ಟವಾದ ಪ್ರತಿಯನ್ನು ಮತ್ತೆ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ ಅಥವಾ ವೈದ್ಯರನ್ನು ಸಂಪರ್ಕಿಸಿ.`,
+      };
+    }
     return {
       summary: `We could not read clear text from "${reportName}". Please upload a clearer high-resolution photo (JPG/PNG) or a digital PDF so Sakhi AI can extract and explain your exact values. (Note: AI explanations do not replace a doctor's evaluation.)`,
       findings: `• Report Name: ${reportName}\n• OCR Status: Low readability / no text detected\n• Recommendation: Re-upload a clearer scan or consult your doctor directly.`,
@@ -1549,6 +1845,13 @@ NEVER invent or guess any missing values or reference ranges.`;
     .map(l => l.trim())
     .filter(l => l.length > 2)
     .slice(0, 8);
+
+  if (isKannada) {
+    return {
+      summary: `"${reportName}" ವರದಿಯಿಂದ ಪಠ್ಯವನ್ನು (${cleanExtracted.length} ಅಕ್ಷರಗಳು) ಯಶಸ್ವಿಯಾಗಿ ಪಡೆಯಲಾಗಿದೆ. ವರದಿಯ ಪ್ರಮುಖ ಅಂಶಗಳನ್ನು ಕೆಳಗೆ ಪಟ್ಟಿ ಮಾಡಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಈ ಮೌಲ್ಯಗಳನ್ನು ನಿಮ್ಮ ವೈದ್ಯರೊಂದಿಗೆ ಪರಿಶೀಲಿಸಿ — AI ಸಾರಾಂಶವು ವೃತ್ತಿಪರ ವೈದ್ಯಕೀಯ ಮೌಲ್ಯಮಾಪನಕ್ಕೆ ಬದಲಿಯಲ್ಲ.`,
+      findings: lines.map(l => `• ${l}`).join('\n'),
+    };
+  }
 
   return {
     summary: `Extracted text from "${reportName}" has been saved (${cleanExtracted.length} characters). Key lines were indexed from your uploaded document. Please review these values with your doctor, as AI summaries are not a substitute for professional medical evaluation.`,
